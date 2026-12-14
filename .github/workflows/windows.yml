@@ -1,0 +1,34 @@
+name: Windows
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@2016bd2012dba4e32de620c46fe006a3ac9f0602 # v5.0.1
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+      - name: Build the single-file executable
+        run: ./scripts/build.ps1
+      - name: Build the embedded host and test app
+        run: |
+          dotnet build work-screen/LiteControl.csproj -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build work-screen/tests/Fixture -c Release
+      - name: Check client settings in a scratch home
+        run: ./tests/install.ps1
+      - name: MCP transport without a display driver
+        run: node tests/mcp.mjs --smoke

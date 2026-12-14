@@ -1,0 +1,11 @@
+/cache/
+/dist/
+/artifacts/
+**/bin/
+**/obj/
+**/out/
+.vs/
+*.user
+__pycache__/
+*.pyc
+*.log

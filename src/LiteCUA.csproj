@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>LiteCUA</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.1.0-preview.1</Version>
+    <Product>LiteCUA</Product>
+    <Description>Windows work screen for desktop agents</Description>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>$(DefineConstants);LITECUA</DefineConstants>
+    <ApplicationIcon Condition="Exists('../assets/litecua.ico')">../assets/litecua.ico</ApplicationIcon>
+  </PropertyGroup>
+  <Import Project="../work-screen/PreviewIcons.props" />
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Windows.Forms" />
+    <Using Include="System.Drawing" />
+    <Compile Include="../work-screen/*.cs" />
+    <EmbeddedResource Include="../cache/VirtualDisplayDriver-x64.Driver.Only.zip;../cache/Signed-Driver-v24.12.24-x64.zip;../cache/cua-driver.exe;../cache/notices/*;../work-screen/VirtualDrivers-LICENSE.txt;../skills/litecua/SKILL.md;../LICENSE;../THIRD_PARTY_NOTICES.md">
+      <LogicalName>bundle.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>
