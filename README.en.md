@@ -92,6 +92,8 @@ Restart the client. Open a new chat with a model that supports images and tools.
 
 Drag, resize or minimize the preview in the upper right. If you need to sign in, the agent can return just that window. Press **Esc** or click **Stop** to end control.
 
+Scripts can [return a screenshot with an action](docs/API.md#return-an-image-with-an-action) or wait for a specific window or control. For forms, use `inspect` to discover fields and `fill` to enter and verify values one at a time.
+
 ## For AI agents
 
 Paste this request into your client.

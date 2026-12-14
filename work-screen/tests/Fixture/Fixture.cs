@@ -36,6 +36,7 @@ internal sealed class Fixture : Form
         StartPosition = FormStartPosition.Manual;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = primary;
+        TopMost = Environment.GetCommandLineArgs().Contains("--topmost");
         Text = "Lite Control · local test fixture";
         BackColor = Color.FromArgb(23, 48, 72);
         DoubleBuffered = true;
@@ -48,6 +49,15 @@ internal sealed class Fixture : Form
         Activated += (_, _) => { activations++; dirty = true; };
         Deactivate += (_, _) => { deactivations++; dirty = true; };
         Controls.Add(edit); Controls.Add(button);
+        if (Environment.GetCommandLineArgs().Contains("--feedback"))
+        {
+            Controls.Add(new CheckBox { AccessibleName = "Options", Text = "Options", Bounds = new Rectangle(24, 128, 136, 28) });
+            Controls.Add(new TextBox { AccessibleName = "Second", Bounds = new Rectangle(24, 180, 180, 36) });
+            Controls.Add(new TrackBar { AccessibleName = "Volume", Bounds = new Rectangle(24, 228, 190, 40), Maximum = 10 });
+            var dialog = new Button { Text = "Dialog", AccessibleName = "Dialog", Bounds = new Rectangle(240, 128, 100, 36) };
+            dialog.Click += (_, _) => new Form { Text = "Child", ShowInTaskbar = false, Size = new Size(200, 180), StartPosition = FormStartPosition.CenterParent }.Show(this);
+            Controls.Add(dialog);
+        }
         KeyPreview = true;
         KeyUp += (_, e) => { if (e.KeyCode == Keys.F4) { navigationUps++; dirty = true; } };
         LayoutControls();
@@ -129,6 +139,11 @@ internal sealed class Fixture : Form
     }
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x3d && folder != null && File.Exists(Path.Combine(folder, "slow-uia")))
+        {
+            File.Delete(Path.Combine(folder, "slow-uia"));
+            Thread.Sleep(1300);
+        }
         if (m.Msg == 0x7d) dirty = true;
         if (!activatable && m.Msg is (0x21 or 0x24B)) { m.Result = 3; return; }
         if (m.Msg is 0x245 or 0x246 or 0x247)

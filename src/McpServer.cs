@@ -139,6 +139,7 @@ internal sealed class McpServer(bool padAssist)
         }
         bool isError = result["ok"]?.GetValue<bool>() != true;
         var data = result["png"]?.GetValue<string>();
+        result.Remove("png");
         var metadata = result["observation"] ?? result;
         var content = new List<object> { new { type = "text", text = metadata.ToJsonString(Wire.Json) } };
         if (data != null) content.Add(new { type = "image", mimeType = "image/png", data });

@@ -43,7 +43,8 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `use_window` | Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
 | `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline PNG. |
 | `observe` | Fresh geometry and a revision for `window` or `display: "virtual"` without pixels. Use in a verified batch and recapture to check results. |
-| `inspect` | `window` and optional `labels: true`. Returns UI Automation button and editable field IDs. |
+| `inspect` | `window` and optional `labels: true`. Returns field IDs, available actions and state. |
+| `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `release` | `window` restores its original position. Add matching `pid` and `primary: true` to hand it to the user. |
 | `finish` | Return all managed windows and close the work screen. The driver remains installed. |
@@ -61,6 +62,33 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `key` | `window, key`. Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. No global keyboard shortcuts. |
 | `type` | `window, field, text` for one empty, writable field, up to 1024 characters on one line. Optional `via: "uia"`. Explicit `via: "message"` posts characters to the target without a field. |
 | `invoke` | `window, field` for an inspected button. |
+| `toggle` | `field` and desired `value` of `"on"` or `"off"`. Reads back state after at most one toggle. |
+| `choose`, `expand`, `collapse` | An inspected field offering the requested action. |
+| `range`, `scroll_to` | `field` and a numeric string in `value`. Use the reported range or a vertical percentage from 0 to 100. |
+| `fill` | `entries` contains one to eight distinct `{"field":1,"text":"Ada"}` items from a single inspection. Requires empty, writable fields. |
+
+### Return an image with an action
+
+```json
+{"action":"click","window":123456,"revision":"FROM_CAPTURE","x":220,"y":86,"after":"auto"}
+```
+
+Include `after` on input actions or `capture`. With MCP, the result includes one PNG when available. Read the full coordinate space from `frame` and use the new top-level `revision`. Without `after`, action calls return their usual metadata only. For a local script, append `--after auto --output C:\Temp\result.png` with a fresh file name. Omit output on input commands when only the metadata is needed.
+
+| Condition | Behavior |
+| --- | --- |
+| `auto`, `stable` | Compare successive frames until pixels stay stable for at least 110 ms. |
+| `changed` | Compare with a frame taken before input, or at the start of a capture wait. |
+| `window_appeared`, `window_closed` | Watch for a new visible top-level window in the same process or closure of the bound target. |
+| `element_appeared`, `element_enabled` | Look for an exact accessible name in `label` in the target window. |
+
+The wait budget is `timeout_ms` (CLI `--timeout-ms`), 100–5000 ms, default 1500. Input delivery, the final capture and provider timeouts can add time. `wait.matched` describes the condition, `effect` describes the input. A timeout returns the latest available state. If the target is blocked or gone, check `wait.appeared`, `frame_unavailable` or `observation_error` before continuing. A failed observation never retries input.
+
+If the accessibility provider stops responding, `wait.error` records the failure and a separate process attempts a pixel capture. A failed input can also return an image. Check the action status even when an image is present.
+
+Use `crop: true` (CLI `--crop`) for a known layout. The returned PNG covers the changed tiles with padding when that region is smaller than half the frame. Otherwise it covers the whole image. Add `image_region.x` and `.y` to local PNG coordinates before acting. Comparison runs only during the request, for targets up to 12 megapixels.
+
+Form filling checks the whole set before writing, then validates the target and reads back each field. An interruption leaves completed fields in place. Inspect again before continuing. Submit or send in a separate call.
 
 For `type` and `key` on the work display, click the intended control first. Confirm the editor visually, then use the new display revision with `pointer.keyboard` set. Use window revisions for field IDs. Window messages may be ignored.
 
