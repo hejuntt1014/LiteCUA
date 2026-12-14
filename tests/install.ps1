@@ -53,6 +53,8 @@ try {
     Set-Content $open $custom -NoNewline
     $null=Test-Command $false uninstall opencode
     Assert-Install ((Get-Content $open -Raw) -eq $custom) 'foreign command preserved'
+    $remaining=(Test-Command $true clients).clients | Where-Object installed
+    Assert-Install ($remaining.Count -eq 1 -and $remaining.name -eq 'opencode') 'conflict leaves original installation record intact'
 } finally {
     $expectedRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
     $resolved = (Resolve-Path -LiteralPath $homeDir).Path
