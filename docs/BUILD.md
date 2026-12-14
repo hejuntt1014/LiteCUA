@@ -5,11 +5,15 @@ Use Windows x64, .NET SDK 8.0.4xx and PowerShell 7. Node.js 20 or newer runs the
 ```powershell
 .\scripts\build.ps1
 .\dist\LiteCUA.exe version
+dotnet run --project tests/Touchpad -c Release
+dotnet run --project tests/PreviewProbe -c Release -- --geometry-only
 .\tests\install.ps1
 node tests/mcp.mjs --smoke
 ```
 
 The build restores Windows runtime packs and checks the SHA-256 of the device archives. The two display packages come from VirtualDrivers. The independent cursor uses Cua Driver 0.52.0 with the Windows patches from [Hermes Desktop Lite](https://github.com/hejuntt1014/hermes-desktop-lite/tree/fcade1ade040b19dea90e5e8e910df6647d45b54/scripts). The build extracts just the cursor executable and notices from the pinned client archive. [prepare.ps1](../scripts/prepare.ps1) lists the exact sources and checksums. You can pre-populate `cache` with the same three archives. The executable embeds the driver packages and selects one at setup time. The independent cursor executable is extracted on first use under the current user's local application data.
+
+The build writes `dist/LiteCUA.exe` and `dist/SHA256SUMS.txt`. The touchpad checks use synthetic contacts. The geometry check evaluates the glow without opening any windows.
 
 ## Interactive checks
 

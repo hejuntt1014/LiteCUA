@@ -217,7 +217,7 @@ internal sealed class SetupWindow : Form
         if (logo != null) g.DrawIcon(logo, Box(30,22,50,50));
         Label("LiteCUA", 94,18,118,34,24,Ink,true);
         Label("v" + Bundle.Version,212,21,165,30,12,Muted);
-        Label(T("让 AI 使用工作屏，主屏留给你。", "A work screen for your agent. Your screen stays yours."),95,50,417,22,13,Muted);
+        Label(T("配置工作屏和客户端连接", "Work screen and client connections"),95,50,417,22,13,Muted);
         Panel(Box(30,96,590,86));
         using var icon = new Pen(Teal, U(2));
         using var body = Rounded(Box(51,125,29,20),U(3));

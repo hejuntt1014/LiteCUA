@@ -17,7 +17,7 @@ internal sealed class Problem(string code, string message) : Exception(message)
 internal sealed record Request(string Command, Dictionary<string, string> Options)
 {
     internal const int Limit = 32768;
-    internal const string Version = "2.0.17";
+    internal const string Version = "2.0.18";
     static readonly Dictionary<string, string> Grammar = new()
     {
         ["gate"] = "tool pid window strict front desktop",
@@ -31,7 +31,7 @@ internal sealed record Request(string Command, Dictionary<string, string> Option
         ["displays"] = "",
         ["windows"] = "app titles",
 #if LITECUA
-        ["start"] = "virtual owner-pid",
+        ["start"] = "virtual owner-pid pad-assist",
 #else
         ["start"] = "virtual",
 #endif
@@ -51,17 +51,17 @@ internal sealed record Request(string Command, Dictionary<string, string> Option
 #endif
         ["cursor"] = "window revision x y",
         ["scroll"] = "window display revision x y steps",
-        ["type"] = "window revision field text via",
-        ["key"] = "window revision key",
-        ["right_click"] = "window revision x y",
-        ["double_click"] = "window revision x y",
+        ["type"] = "window display revision field text via",
+        ["key"] = "window display revision key",
+        ["right_click"] = "window display revision x y",
+        ["double_click"] = "window display revision x y",
         ["invoke"] = "window revision field",
         ["click"] = "window display revision x y via",
-        ["drag"] = "window revision path via",
+        ["drag"] = "window display revision path via motion-stats pad-assist gesture-panel",
     };
     static readonly string[] Flags =
     [
-        "titles", "virtual", "labels", "fit",
+        "titles", "virtual", "labels", "fit", "motion-stats", "pad-assist", "gesture-panel",
 #if LITECUA
         "inline",
 #endif
@@ -86,10 +86,18 @@ internal sealed record Request(string Command, Dictionary<string, string> Option
             Problem.Check(!string.IsNullOrEmpty(name) && value != null && (name == "session" || allowed.Contains(name)), "unknown_option", "Unsupported --" + name);
             if (Flags.Contains(name)) Problem.Check(value == "true", "invalid_flag", "Flag --" + name + " takes no value");
         }
-        if (Command is "capture" or "observe" or "click" or "select" or "scroll")
+        if (Command == "start" && Has("pad-assist"))
+            Problem.Check(Has("virtual"), "invalid_method", "Use --pad-assist with a work screen.");
+        if (IsInput || Command is "capture" or "observe" or "select")
         {
+            if (Has("gesture-panel")) Problem.Check(Has("motion-stats") && Options.GetValueOrDefault("via", "auto") == "auto",
+                "invalid_method", "Use --gesture-panel with --motion-stats on an automatic work gesture.");
+            if (Has("pad-assist")) Problem.Check(Options.GetValueOrDefault("via", "auto") == "auto",
+                "invalid_method", "Touchpad support requires the automatic work-screen route.");
             Problem.Check(Has("window") ^ Has("display"), "invalid_target", "Choose either --window or --display virtual");
             Problem.Check(!Has("display") || Need("display") == "virtual", "invalid_target", "Choose the owned virtual display");
+            Problem.Check(!Has("display") || Command != "type" || (!Has("field") && Options.GetValueOrDefault("via", "auto") is "auto" or "message"),
+                "invalid_target", "Choose a window and inspect it for field input.");
         }
         if (Command == "release" && Has("display"))
             Problem.Check(Need("display") == "primary" && Number("pid", 1) > 0, "invalid_target", "Choose --display primary and the target PID.");

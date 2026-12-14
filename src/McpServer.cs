@@ -7,19 +7,19 @@ namespace LiteControl;
 
 // Line-delimited JSON-RPC over stdio. The reader stays available for
 // notifications while one serialized desktop action holds the input device.
-internal sealed class McpServer
+internal sealed class McpServer(bool padAssist)
 {
     static readonly string[] Versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
     // MCP property names are case-sensitive; only the CLI payload uses snake_case.
     static readonly JsonSerializerOptions Rpc = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    readonly McpTools tools = new();
+    readonly McpTools tools = new(padAssist);
     readonly ConcurrentDictionary<string, CancellationTokenSource> pending = new();
     readonly object output = new();
     readonly CancellationTokenSource disconnected = new();
     Task last = Task.CompletedTask;
     bool initialized;
 
-    internal static Task<int> Run() => new McpServer().ReadLoop();
+    internal static Task<int> Run(bool padAssist) => new McpServer(padAssist).ReadLoop();
 
     void Reply(object message)
     {
@@ -94,7 +94,7 @@ internal sealed class McpServer
                 protocolVersion = Versions.Contains(version.ToString()) ? version.ToString() : Versions[0],
                 capabilities = new { tools = new { listChanged = false } },
                 serverInfo = new { name = "litecua", version = Bundle.Version },
-                instructions = "Operate local Windows apps. List windows, start, use_window with exact PID and window, then act on fresh images. A revision is single-use. After a handoff wait for the user. Always call finish before ending a task. Never restart automatically after a user stop."
+                instructions = "Start once. use_window can mix placement=work and placement=here in one task. If a dialog is missing, list windows on all screens, verify its owner and bind the dialog separately. Use its window revision to act. After a handoff wait for the user. Finish at task end. Never restart automatically after a user stop."
             } });
             return;
         }

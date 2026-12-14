@@ -15,6 +15,46 @@ internal static partial class Messages
     }
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint id, ref ThreadInfo info);
     [DllImport("user32")] static extern uint MapVirtualKeyW(uint code, uint map);
+    [DllImport("user32", SetLastError = true)]
+    static extern nint SendMessageTimeoutW(nint h, uint message, nint wp, nint lp, uint options, uint wait, out nint reply);
+    internal static bool IsEdit(nint h)
+    {
+        var name = Win.Class(h);
+        return name.Equals("Edit", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("WindowsForms10.EDIT.", StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
+    }
+    internal static bool TryCaret(nint h, Point absolute, Action begin)
+    {
+        // A native edit's WM_LBUTTONDOWN may activate its parent. Place the
+        // caret with edit messages, without asking Windows for keyboard focus.
+        nint Read(uint msg, nint w, nint l)
+        {
+            Check(SendMessageTimeoutW(h, msg, w, l, 0x23, 300, out var value) != 0,
+                "edit_timeout", "The text control did not respond.");
+            return value;
+        }
+        var count = Read(0x000e, 0, 0);
+        int index = 0;
+        if (count != 0)
+        {
+            // RichEdit expects a pointer for EM_CHARFROMPOS, not packed x/y.
+            if (Win.Class(h).StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase) || count > 65534) return false;
+            var hit = Read(0x00d7, 0, Packed(Win.Local(h, absolute)));
+            if (hit == -1) return false;
+            index = (int)(hit & 65535);
+            if (index > count) return false;
+        }
+        begin();
+        Read(0x00b1, index, index);
+        return true;
+    }
+    internal static bool IsCapturing(nint child)
+    {
+        var info = new ThreadInfo { Size = (uint)Marshal.SizeOf<ThreadInfo>() };
+        uint thread = GetWindowThreadProcessId(child, out _);
+        return thread != 0 && GetGUIThreadInfo(thread, ref info) && info.Capture == child;
+    }
 
     static readonly Dictionary<string, Keys> Navigation = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -36,7 +76,16 @@ internal static partial class Messages
         return info.Focus;
     }
 
-    internal static async Task<string> Key(Target t, Request req, Action begin, Action verify)
+    static nint CheckedReceiver(Target t, nint clicked)
+    {
+        Check(Pid(clicked) == t.Id && GetAncestor(clicked, 2) == t.H && Win.IsWindowEnabled(clicked)
+            && IsWindowVisible(clicked), "target_changed", "The selected input control is no longer available.");
+        var focused = KeyRecipient(t);
+        Check(focused == t.H || focused == clicked || IsEdit(clicked), "focus_elsewhere", "A different control has focus.");
+        return clicked;
+    }
+
+    internal static async Task<string> Key(Target t, Request req, Action begin, Action verify, nint clicked = 0)
     {
         string name = req.Need("key");
         if (!Navigation.TryGetValue(name, out var key))
@@ -46,7 +95,7 @@ internal static partial class Messages
                 "invalid_key", "Use a single navigation key or F1 through F12.");
             key = Keys.F1 + (f - 1);
         }
-        var recipient = KeyRecipient(t);
+        var recipient = clicked == 0 ? KeyRecipient(t) : CheckedReceiver(t, clicked);
         int bits = 1 | ((int)MapVirtualKeyW((uint)key, 0) << 16);
         if (key is >= Keys.PageUp and <= Keys.Down or Keys.Delete) bits |= 1 << 24;
         begin();

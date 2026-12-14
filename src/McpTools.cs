@@ -4,20 +4,22 @@ using static LiteControl.Problem;
 
 namespace LiteControl;
 
-internal sealed class McpTools
+internal sealed class McpTools(bool padAssist)
 {
     readonly string label = "mcp-" + Guid.NewGuid().ToString("N");
-    bool active, virtualMode;
+    bool active, workAvailable;
+    string defaultPlacement = "work";
 
     static readonly Dictionary<string, (string Description, string Fields)> Tools = new()
     {
         ["status"] = ("Check driver, active display, pause state and managed windows without starting a task.", ""),
-        ["windows"] = ("List desktop windows. Filter by executable name, without a path. Include titles only when needed.", "app titles"),
-        ["start"] = ("Start local control. Default work screen moves only selected windows. Use window mode only for explicit in-place operation. Finish when done.", "mode"),
-        ["use_window"] = ("Bind the exact PID and HWND, move it to the work screen or attach in window mode, and return its image. Fit fills the work area without maximizing.", "pid! window! fit"),
+        ["windows"] = ("List visible windows across displays, including dialogs. Check owner_window, pid and display. Filter by executable name and request titles only when needed.", "app titles"),
+        ["start"] = ("Start one task. Mode sets the default window placement. Both placements can coexist. Repeating start changes the default and preserves bound windows.", "mode"),
+        ["use_window"] = ("Bind a PID and HWND and return its image. Use placement=work to move it or placement=here to keep it where it is. A dialog on another screen can be bound separately, without finishing the task.", "pid! window! placement fit"),
         ["capture"] = ("Get a fresh PNG and revision. Choose a window (client pixels) or the complete virtual display (display-relative pixels).", "window display"),
+        ["observe"] = ("Refresh geometry and revision without pixels, for scripts between verified strokes. Capture to check the actual result.", "window display"),
         ["inspect"] = ("Read a managed window's editable controls and buttons with a fresh revision. Labels are opt-in.", "window! labels"),
-        ["act"] = ("Act once on a fresh revision. Use window + client x/y or display + display x/y. Drag uses a single SVG stroke. Inspect before type or invoke. Verify with a new capture.", "action! window display revision! x y via path steps field text key"),
+        ["act"] = ("Act on a fresh window or work-display revision. Default gestures choose an input route from the control under the pointer. Drag one SVG path in image pixels. For display text and keys, click the intended field first. Inspect before window field actions. Verify with a fresh capture.", "action! window display revision! x y via path steps field text key"),
         ["release"] = ("Restore one window. For human assistance use primary=true with its PID, then wait for the person before re-binding.", "window! primary pid"),
         ["finish"] = ("Return all windows and close the work screen. Call before ending the task, including on failure.", "")
     };
@@ -28,12 +30,14 @@ internal sealed class McpTools
         "x" or "y" => new { type = "integer", minimum = 0 },
         "steps" => new { type = "integer", minimum = -10, maximum = 10, description = "Non-zero wheel notches. Negative scrolls down." },
         "fit" or "titles" or "labels" or "primary" => new { type = "boolean" },
-        "via" => new { type = "string", @enum = new[] { "pen", "message", "uia", "auto" }, description = "Pen for visible work-screen ink. Default message for gestures, auto for text." },
+        "via" => new { type = "string", @enum = new[] { "pen", "message", "uia", "auto" }, description = "Prefer auto for work-screen gestures. Explicit pen can take over the system pointer. Use UIA with inspected fields." },
         "action" => new { type = "string", @enum = new[] { "click", "drag", "scroll", "select", "cursor", "type", "invoke", "key", "right_click", "double_click" } },
         "display" => new { type = "string", @enum = new[] { "virtual" } },
         "mode" => new { type = "string", @enum = new[] { "work", "window" } },
+        "placement" => new { type = "string", @enum = new[] { "work", "here" },
+            description = "work opens the work display as needed. here leaves the window on its current monitor. Omit to use the session default." },
         "key" => new { type = "string", description = "Single window key: Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12." },
-        "path" => new { type = "string", description = "One client-space SVG stroke, e.g. M 30 85 L 80 95 Q 110 125 150 90" },
+        "path" => new { type = "string", description = "One SVG stroke relative to the captured window or display, e.g. M 30 85 L 80 95 Q 110 125 150 90" },
         _ => new { type = "string" }
     };
 
@@ -83,8 +87,22 @@ internal sealed class McpTools
         var q = new Request(name, options);
         q.Validate();
         var response = JsonNode.Parse(await Program.Client(q))!.AsObject();
-        if (response["code"]?.ToString() == "not_started") active = false;
+        if (response["code"]?.ToString() == "not_started") active = workAvailable = false;
         return response;
+    }
+
+    async Task<JsonObject> Start(bool work)
+    {
+        var options = new Dictionary<string, string> { ["owner-pid"] = Environment.ProcessId.ToString() };
+        if (work) options["virtual"] = "true";
+        if (work && padAssist) options["pad-assist"] = "true";
+        var reply = await Send("start", options);
+        if (reply["ok"]?.GetValue<bool>() == true)
+        {
+            active = true;
+            workAvailable = reply["display_active"]?.GetValue<bool>() == true;
+        }
+        return reply;
     }
 
     internal async Task<JsonObject> Call(string name, JsonElement args, CancellationToken ct)
@@ -94,29 +112,32 @@ internal sealed class McpTools
         if (name is "windows" or "status") return await Send(name, options);
         if (name == "start")
         {
-            string mode = options.GetValueOrDefault("mode", "work");
+            string mode = options.GetValueOrDefault("mode", active && defaultPlacement == "here" ? "window" : "work");
             Check(mode is "work" or "window", "invalid_mode", "Choose work or window.");
-            bool useWork = mode == "work";
-            Check(!active || useWork == virtualMode, "active_session", "Finish the current session before changing mode.");
-            options.Clear();
-            options["owner-pid"] = Environment.ProcessId.ToString();
-            if (useWork) options["virtual"] = "true";
-            var reply = await Send("start", options);
-            active = reply["ok"]?.GetValue<bool>() == true;
-            virtualMode = active && useWork;
+            var reply = await Start(mode == "work");
+            if (active && reply["ok"]?.GetValue<bool>() == true)
+                reply["default_placement"] = defaultPlacement = mode == "work" ? "work" : "here";
             return reply;
         }
         if (name == "finish") return await Finish();
         Check(active, "not_started", "Start a task first. If the user stopped control, wait for a new request.");
         if (name == "use_window")
         {
-            Check(virtualMode || !options.ContainsKey("fit"), "invalid_argument", "Fit requires work mode.");
-            if (virtualMode) options["display"] = "virtual";
-            var result = await Send(virtualMode ? "move" : "attach", options);
+            string placement = options.Remove("placement", out var value) ? value : defaultPlacement;
+            Check(placement is "work" or "here", "invalid_argument", "Choose placement work or here.");
+            bool move = placement == "work";
+            Check(move || !options.ContainsKey("fit"), "invalid_argument", "Fit requires placement work.");
+            if (move && !workAvailable)
+            {
+                var opened = await Start(true);
+                if (opened["ok"]?.GetValue<bool>() != true) return opened;
+                ct.ThrowIfCancellationRequested();
+            }
+            if (move) options["display"] = "virtual";
+            var result = await Send(move ? "move" : "attach", options);
             if (result["ok"]?.GetValue<bool>() != true) return result;
             ct.ThrowIfCancellationRequested();
-            options = new() { ["window"] = options["window"] };
-            name = "capture";
+            return await CaptureAfterMove(options["window"], move, ct);
         }
         if (name == "capture") options["inline"] = "true";
         if (name == "act")
@@ -127,8 +148,8 @@ internal sealed class McpTools
                 "invalid_action", "Unsupported action.");
             if (options.ContainsKey("via"))
                 Check(name == "type" ? options["via"] is "auto" or "message" or "uia" :
-                    name is "click" or "drag" && options["via"] is "message" or "pen", "invalid_method", "Unsupported input route.");
-            if (options.ContainsKey("display")) Check(name is "click" or "scroll" or "select", "invalid_target", "Choose a window.");
+                    name is "click" or "drag" && options["via"] is "message" or "pen" or "auto", "invalid_method", "Unsupported input route.");
+            if (options.ContainsKey("display")) Check(name is not ("invoke" or "cursor"), "invalid_target", "Choose a window.");
         }
         if (name == "release")
         {
@@ -138,6 +159,25 @@ internal sealed class McpTools
         return await Send(name, options);
     }
 
+    async Task<JsonObject> CaptureAfterMove(string window, bool moved, CancellationToken ct)
+    {
+        // The first frame after a monitor/DPI change can still show the old
+        // client viewport. Only the initial work-screen binding pays this cost.
+        Task<JsonObject> Read() => Send("capture", new() { ["window"] = window, ["inline"] = "true" });
+        var latest = await Read();
+        if (!moved) return latest;
+        for (int i = 0; i < 2 && latest["ok"]?.GetValue<bool>() == true; i++)
+        {
+            string? prior = latest["png"]?.GetValue<string>();
+            await Task.Delay(125, ct);
+            latest = await Read();
+            if (prior != null && prior == latest["png"]?.GetValue<string>()) return latest;
+        }
+        if (latest["observation"] is JsonObject frame)
+            frame["viewport_changing"] = true;
+        return latest;
+    }
+
     internal void Interrupt() => Worker.Interrupt(label);
 
     internal async Task<JsonObject> Finish()
@@ -145,7 +185,7 @@ internal sealed class McpTools
         if (!active) return new JsonObject { ["ok"] = true, ["stopped"] = true };
         var result = await Send("stop", new());
         if (result["ok"]?.GetValue<bool>() == true || result["code"]?.ToString() is "not_started" or "cleanup_incomplete")
-            active = false;
+            active = workAvailable = false;
         return result;
     }
 }

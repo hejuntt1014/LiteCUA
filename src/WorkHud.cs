@@ -15,9 +15,10 @@ internal sealed class WorkHud : IDisposable
     readonly Banner banner;
     readonly Timer pulse = new() { Interval = 250 };
     readonly Timer video = new() { Interval = 100 };
-    readonly List<Surface> edges = [];
+    readonly List<EdgeGlow> edges = [];
     PreviewWindow? viewer;
     Rectangle primary;
+    int depth;
     bool hidden, busy, disposed;
     int steady;
 
@@ -35,33 +36,27 @@ internal sealed class WorkHud : IDisposable
     void Sync()
     {
         if (disposed || Screen.PrimaryScreen is not { } screen) return;
-        if (screen.Bounds != primary)
+        int nextDepth = Math.Clamp((int)Math.Round(34 * banner.DeviceDpi / 96.0), 1, Math.Min(screen.Bounds.Width, screen.Bounds.Height) / 2);
+        if (screen.Bounds != primary || depth != nextDepth)
         {
             primary = screen.Bounds;
             foreach (var edge in edges) edge.Dispose();
             edges.Clear();
-            const int t = 2;
-            Rectangle[] bounds = [new(primary.X, primary.Y, primary.Width, t),
-                new(primary.X, primary.Bottom-t, primary.Width, t), new(primary.Left, primary.Y, t, primary.Height),
-                new(primary.Right-t, primary.Y, t, primary.Height)];
-            foreach (var rect in bounds)
-            {
-                var edge = new Surface(true) { Bounds = rect, BackColor = Color.FromArgb(28, 160, 154) };
-                edges.Add(edge);
-                edge.Show();
-            }
+            depth = nextDepth;
+            foreach (var strip in EdgeGlow.Strips(primary, depth))
+                edges.Add(new EdgeGlow(primary, strip, depth));
             banner.Place(primary);
         }
         var source = engine.WorkDisplay;
         bool show = source != null && !hidden;
-        banner.Sync(engine.Paused, source != null, show);
+        banner.Sync(engine.Paused, source != null, show && viewer?.WindowState != FormWindowState.Minimized);
         if (show)
         {
             viewer ??= new PreviewWindow(Command);
             viewer.ShowWork(source!.Bounds.Size, engine.Applications, engine.Paused);
         }
         else if (viewer?.Visible == true) viewer.Conceal();
-        video.Enabled = show && !engine.Paused;
+        video.Enabled = show && !engine.Paused && viewer?.WindowState != FormWindowState.Minimized;
     }
 
     void Draw()
@@ -73,10 +68,11 @@ internal sealed class WorkHud : IDisposable
         if (!Valid() || (long)area.Width * area.Height > 16000000) { viewer.NoFrame(); return; }
         try
         {
-            viewer.ReadFrame(area);
+            var pointer = engine.WorkHotspot;
+            viewer.ReadFrame(area, pointer);
             if (!Valid()) { viewer.NoFrame(); return; }
             steady = viewer.PublishFrame() ? 0 : Math.Min(12, steady + 1);
-            video.Interval = steady switch { >= 12 => 500, >= 6 => 250, _ => 100 };
+            video.Interval = pointer != null ? 55 : steady switch { >= 12 => 500, >= 6 => 250, _ => 100 };
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or ArgumentException or ExternalException)
         {
@@ -90,7 +86,12 @@ internal sealed class WorkHud : IDisposable
         if (action == "stop") { engine.RequestStop(); return; }
         if (action is "hide" or "toggle")
         {
-            hidden = action == "hide" || !hidden;
+            if (action == "toggle" && viewer?.WindowState == FormWindowState.Minimized)
+            {
+                hidden = false;
+                viewer.WindowState = FormWindowState.Normal;
+            }
+            else hidden = action == "hide" || !hidden;
             steady = 0;
             video.Interval = 100;
             Sync();
@@ -122,24 +123,21 @@ internal sealed class WorkHud : IDisposable
 
     class Surface : Form
     {
-        readonly bool pass;
         [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool SetPropW(nint hwnd, string name, nint value);
-        internal Surface(bool pass)
+        internal Surface()
         {
-            this.pass = pass;
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
-            if (pass) Opacity = .82;
         }
         protected override CreateParams CreateParams
         {
             get
             {
                 var p = base.CreateParams;
-                p.ExStyle |= 0x08000080 | (pass ? 0x80020 : 0);
+                p.ExStyle |= 0x08000080;
                 return p;
             }
         }
@@ -165,7 +163,7 @@ internal sealed class WorkHud : IDisposable
         bool registered, paused, virtualScreen, visiblePreview;
         bool en => Bundle.English;
         int U(int n) => (int)Math.Round(n * DeviceDpi / 96.0);
-        public Banner(Action<string> action) : base(false)
+        public Banner(Action<string> action)
         {
             command = action;
             BackColor = Color.FromArgb(22, 37, 50);
@@ -189,7 +187,7 @@ internal sealed class WorkHud : IDisposable
             Location = screen.Location;
             _ = Handle;
             int width = Math.Min(screen.Width, U(en ? 352 : 330));
-            Bounds = new(screen.Left + (screen.Width - width) / 2, screen.Top + U(7), width, U(32));
+            Bounds = new(screen.Left + (screen.Width - width) / 2, screen.Top + U(52), width, U(32));
             if (!Visible) Show();
         }
         internal void Sync(bool hold, bool available, bool open)

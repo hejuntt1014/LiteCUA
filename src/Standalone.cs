@@ -20,6 +20,13 @@ internal static class Standalone
 
     internal static int? Handle(string[] args)
     {
+        if (args is ["setup", "--lang", var language])
+        {
+            Check(language is "en" or "zh", "invalid_language", "Choose en or zh.");
+            System.Globalization.CultureInfo.CurrentUICulture =
+                System.Globalization.CultureInfo.GetCultureInfo(language == "zh" ? "zh-CN" : "en-US");
+            args = ["setup"];
+        }
         if (args is [] or ["setup"] or ["--setup"])
         {
             FreeConsole();
@@ -27,7 +34,16 @@ internal static class Standalone
             Application.Run(new SetupWindow());
             return 0;
         }
-        if (args is ["mcp"]) return McpServer.Run().GetAwaiter().GetResult();
+        if (args is ["mcp"] or ["mcp", "--pad-assist"])
+            return McpServer.Run(args.Length == 2).GetAwaiter().GetResult();
+        if (args is ["pad-info"])
+        {
+            using var pad = PrecisionPad.Find();
+            var settings = PadSettings.Read();
+            return Print(new { ok = true, supported = pad != null, descriptor = pad?.Description,
+                settings, automatic = pad != null && settings?.Active == true,
+                initial_pixels_per_mm = PrecisionPad.InitialGain() });
+        }
         if (args is ["--version"] or ["version"]) { Console.WriteLine("LiteCUA " + Bundle.Version); return 0; }
         if (args is ["licenses"]) return Print(Bundle.Licenses());
         if (args is ["skill"]) { Console.Write(Bundle.Skill); return 0; }
@@ -38,12 +54,12 @@ internal static class Standalone
             {
                 ok = true, name = "LiteCUA", version = Bundle.Version, engine = Request.Version,
                 usage = "LiteCUA COMMAND [--session NAME] [--option VALUE] | LiteCUA request < request.json",
-                setup = new[] { "setup", "doctor", "clients", "install CLIENT|all [--dry-run]", "update CLIENT|all [--dry-run]",
-                    "uninstall CLIENT|all [--dry-run]", "skill", "licenses", "mcp" },
+                setup = new[] { "setup [--lang en|zh]", "doctor", "clients", "install CLIENT|detected|all [--dry-run]", "update CLIENT|all [--dry-run]",
+                    "uninstall CLIENT|all [--dry-run]", "skill", "licenses", "mcp [--pad-assist]", "pad-info" },
                 clients = Integration.Names,
                 display = new[] { "diagnose", "driver-install", "driver-restart", "driver-repair", "driver-uninstall" },
                 workspace = Request.Help(),
-                lifecycle = "start --virtual [--owner-pid PID] or start for window-only mode. Stop with stop or Esc. MCP binds automatically."
+                lifecycle = "start --virtual [--pad-assist] [--owner-pid PID] or start for window-only mode. Stop with stop or Esc. MCP binds automatically."
             });
         if (args[0] == "--window-probe" || args[0].StartsWith("driver-")) return null;
         var q = Request.Parse(args);

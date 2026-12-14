@@ -10,6 +10,7 @@ namespace LiteControl;
 
 internal static class Win
 {
+    [DllImport("user32")] static extern nint GetWindow(nint h, uint command);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint h, StringBuilder name, int count);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(nint h, StringBuilder name, int count);
     [DllImport("user32")] internal static extern bool IsWindowEnabled(nint h);
@@ -59,6 +60,28 @@ internal static class Win
     }
     internal static object Box(Rectangle r) => new { x = r.X, y = r.Y, width = r.Width, height = r.Height };
     internal static string DisplayId(Screen screen) => screen.DeviceName.Replace(@"\\.\", "", StringComparison.Ordinal);
+    // A maximized return can put an inactive app over the user's editor.
+    // Only lower the returning window if it now obscures that editor.
+    internal static void KeepForegroundVisible(nint window)
+    {
+        nint front = GetForegroundWindow();
+        if (front == 0 || front == window || IsTopmost(window) || IsTopmost(front) ||
+            Class(front) is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" ||
+            Pid(front) == Environment.ProcessId ||
+            !IsWindowVisible(front) || !IsWindowVisible(window) || IsIconic(front) || IsIconic(window) ||
+            GetAncestor(front, 3) == GetAncestor(window, 3)) return;
+        nint first = 0;
+        EnumWindows((h, _) =>
+        {
+            if (h != front && h != window) return true;
+            first = h;
+            return false;
+        }, 0);
+        if (first != window || !GetWindowRect(front, out var a) || !GetWindowRect(window, out var b) ||
+            !a.Bounds.IntersectsWith(b.Bounds) || GetForegroundWindow() != front) return;
+        const uint flags = 1 | 2 | 0x10 | 0x200 | 0x4000; // SWP_NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER | ASYNCWINDOWPOS
+        SetWindowPos(window, front, 0, 0, 0, 0, flags);
+    }
     internal static bool EmptyDisplay(Screen screen)
     {
         // Skip shell surfaces but leave even a small user window alone.
@@ -97,10 +120,13 @@ internal static class Win
                 if (pid <= 0 || pid == Environment.ProcessId) return true;
                 using var p = Process.GetProcessById(pid);
                 if (app.Length != 0 && !app.Equals(p.ProcessName, StringComparison.OrdinalIgnoreCase)) return true;
+                var owner = GetWindow(h, 4); // GW_OWNER
                 list.Add(new
                 {
                     pid,
                     window = (long)h,
+                    owner_window = owner == 0 ? (long?)null : (long)owner,
+                    enabled = IsWindowEnabled(h),
                     app = p.ProcessName,
                     window_class = Class(h),
                     display = DisplayId(Screen.FromHandle(h)),
@@ -288,7 +314,7 @@ internal sealed class Target : IDisposable
         var primary = Screen.PrimaryScreen ?? throw new Problem("display_missing", "No primary screen");
         if (!minimized && primary.Bounds.Contains(original))
         {
-            await Return();
+            await Return(handToUser: true);
             if (Live) RaiseWithoutFocus(H);
         }
         else
@@ -305,7 +331,7 @@ internal sealed class Target : IDisposable
         return GetAncestor(WindowFromPoint(new Point(r.Left + r.Width / 2, r.Top + r.Height / 2)), 2) == H;
     }
 
-    internal async Task Return()
+    internal async Task Return(bool handToUser = false)
     {
         if (!Moved || !Live) return;
         Invalidate();
@@ -317,6 +343,7 @@ internal sealed class Target : IDisposable
             await Task.Delay(300);
             if (Live && show != 0)
             {
+                if (!handToUser) Win.KeepForegroundVisible(H);
                 var now = Win.SavedPlacement(H);
                 Check(IsZoomed(H) == maximized && IsIconic(H) == minimized &&
                     Screen.FromRectangle(now.Normal.Bounds).DeviceName == Screen.FromRectangle(placement.Normal.Bounds).DeviceName,
@@ -334,6 +361,7 @@ internal sealed class Target : IDisposable
         Place(H, dest, false); await Task.Delay(360);
         if (Live && Bounds(H) != dest) { Place(H, dest, false); await Task.Delay(300); }
         Check(!Live || Bounds(H) == dest, "restore_failed", "Check window placement");
+        if (!handToUser && Live) Win.KeepForegroundVisible(H);
         Moved = false;
     }
     public void Dispose() { Invalidate(); if (ownsMarker && Live) Win.RemovePropW(H, marker); owner.Dispose(); }

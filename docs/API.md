@@ -4,6 +4,8 @@ Run the Windows executable on the logged-in computer. Local clients launch `Lite
 
 ## Setup commands
 
+Setup follows the Windows display language. Use `LiteCUA.exe setup --lang en` or `--lang zh` for one launch. With PowerShell 5.1 or later, the [installer](../install.ps1) accepts `-Client`, `-Version`, `-DryRun` and `-InstallDriver`. It uses published releases, including previews. A pinned tag selects a specific version. The SHA-256 check comes from the GitHub release asset record. The Windows app is unsigned.
+
 ```powershell
 .\LiteCUA.exe clients
 .\LiteCUA.exe install detected --dry-run
@@ -36,28 +38,31 @@ Use one active workspace per interactive desktop. A second controller receives `
 | Tool | Arguments and behavior |
 | --- | --- |
 | `status` | Read the current session, capabilities and display state. |
-| `windows` | Filter by optional `app` (executable name). Set `titles: true` only when needed. |
-| `start` | `mode: "work"` by default. `mode: "window"` explicitly allows in-place control without a virtual display. |
-| `use_window` | `pid` and `window` from the same row. In work mode, `fit: true` fills the available area without OS maximization. Returns an image. |
+| `windows` | Filter by optional `app` (executable name). Check `display`, `enabled` and `owner_window` when matching a dialog. Set `titles: true` only when needed. |
+| `start` | Defaults to `mode: "work"`. Use `mode: "window"` to start in place. Repeating start changes the default for future bindings. |
+| `use_window` | Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
 | `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline PNG. |
+| `observe` | Fresh geometry and a revision for `window` or `display: "virtual"` without pixels. Use in a verified batch and recapture to check results. |
 | `inspect` | `window` and optional `labels: true`. Returns UI Automation button and editable field IDs. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `release` | `window` restores its original position. Add matching `pid` and `primary: true` to hand it to the user. |
 | `finish` | Return all managed windows and close the work screen. The driver remains installed. |
 
-`act` accepts a single operation. Use physical pixels relative to the original image. If your client scales images, convert back with the reported width and height. A display image has its own revision and coordinate origin. Its `windows` list is ordered front to back. Controls, text, ink and keys always require the window target.
+`act` accepts one operation. Use physical pixels relative to the original image. If your client scales images, convert back with the reported width and height. A display image has its own revision and coordinate origin. Its `windows` list includes related popups in front-to-back order. For a dialog on another monitor, bind it separately and use its own revision. Recheck the parent when the dialog closes.
 
 | Action | Arguments |
 | --- | --- |
 | `select` | `display: "virtual"` and `x, y` over a visible managed window. Selects it without clicking. |
 | `click` | `x, y` and a window or display. Optional `via: "pen"` for a work-screen tap. |
-| `right_click`, `double_click` | `window` and `x, y`. Posted to the visible control. |
+| `right_click`, `double_click` | Window or work display and `x, y`. Posted to the visible control. |
 | `scroll` | `x, y, steps` and a window or display. ±1 to ±10 notches. Negative scrolls down. |
-| `drag` | `window, path` with one SVG subpath, commands M/L/H/V/Q/C/Z and lowercase equivalents. `via: "pen"` for ink. |
+| `drag` | Window or work display and `path` with one SVG subpath, commands M/L/H/V/Q/C/Z and lowercase equivalents. Omit `via` for automatic routing. |
 | `cursor` | `window, x, y` moves an independent visual pointer. |
 | `key` | `window, key`. Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. No global keyboard shortcuts. |
 | `type` | `window, field, text` for one empty, writable field, up to 1024 characters on one line. Optional `via: "uia"`. Explicit `via: "message"` posts characters to the target without a field. |
 | `invoke` | `window, field` for an inspected button. |
+
+For `type` and `key` on the work display, click the intended control first. Confirm the editor visually, then use the new display revision with `pointer.keyboard` set. Use window revisions for field IDs. Window messages may be ignored.
 
 ### Example
 
@@ -68,10 +73,17 @@ After `start` and `use_window`, translate the model's decision into one tool cal
   "action": "drag",
   "window": 123456,
   "revision": "revision-from-use-window",
-  "via": "pen",
   "path": "M 40 180 Q 140 90 240 180"
 }
 ```
+
+The automatic work-screen route uses window messages or touch contacts depending on the control. Explicit `via: "pen"` can move the system pointer. A non-null `pointer_recovery` reports whether the pointer was returned after pen-up. Check the image before sending another stroke.
+
+### Precision touchpads
+
+Run `LiteCUA.exe pad-info` to check support. On Windows 11 24H2 and newer, compatible touchpads are detected automatically. During work-screen touch injection, the helper can compensate for suppressed single-finger movement, a stationary left tap or press, and vertical two-finger scrolling in a foreground client. Native mouse activity cancels pending compensation. Changes in focus, target, position or modifiers can also drop a gesture. Apps that ignore posted messages may not respond. There is no emulation of pinch, system shortcuts or drag-and-drop.
+
+The CLI option `--motion-stats` on a work-screen drag adds observation time before and after the stroke. Add `--gesture-panel` to confine compensation to an interactive diagnostic panel. Use a blank canvas. These checks summarize counts locally without recording finger trajectories.
 
 After input take another image. An `unverified` result means that the event was delivered without confirming the app's visible state. An `unknown` effect or a timeout may follow a successful action. Look before retrying. For a popup, capture the work screen and find the dialog's own handle. The user can pause or take back control. Respect a user stop.
 

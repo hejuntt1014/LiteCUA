@@ -20,4 +20,6 @@ $extra = if ($FrameworkDependent) { @('--self-contained','false') } else {
 }
 dotnet publish "$root/src/LiteCUA.csproj" -r win-x64 -c Release @extra -p:PublishSingleFile=true -p:DebugType=None -p:ContinuousIntegrationBuild=true -o "$root/dist"
 if ($LASTEXITCODE) { throw 'LiteCUA build failed' }
-Get-FileHash -LiteralPath "$root/dist/LiteCUA.exe"
+$digest = Get-FileHash -LiteralPath "$root/dist/LiteCUA.exe" -Algorithm SHA256
+Set-Content -LiteralPath "$root/dist/SHA256SUMS.txt" -Value "$($digest.Hash.ToLowerInvariant())  LiteCUA.exe" -Encoding ascii
+$digest

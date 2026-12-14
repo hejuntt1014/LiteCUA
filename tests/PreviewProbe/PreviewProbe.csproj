@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);LITECUA</DefineConstants>
+  </PropertyGroup>
+  <Import Project="../../work-screen/PreviewIcons.props" />
+  <ItemGroup>
+    <Compile Include="../../work-screen/Preview*.cs;../../work-screen/Native.cs;../../src/EdgeGlow.cs" />
+  </ItemGroup>
+</Project>

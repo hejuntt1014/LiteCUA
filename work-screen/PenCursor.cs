@@ -6,7 +6,7 @@ namespace LiteControl;
 
 // Windows can report a visible *pen* cursor on the work display while the
 // mouse stays on the primary. Keep a locator at the mouse hotspot throughout
-// a stroke, without moving the system pointer or touching its display count.
+// a stroke without changing the system cursor visibility counter.
 internal sealed class PenCursor : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -17,7 +17,16 @@ internal sealed class PenCursor : IDisposable
         internal Point Position;
     }
     [DllImport("user32")] static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32")] static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32")] static extern short GetAsyncKeyState(int vkey);
     const int Suppressed = 2;
+    readonly HashSet<Point> issued = [];
+    Point? origin;
+    bool followed, contacts;
+    internal string? Recovery { get; private set; }
+    static bool ButtonsHeld() => GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0 ||
+        GetAsyncKeyState(4) < 0 || GetAsyncKeyState(5) < 0 || GetAsyncKeyState(6) < 0;
     readonly System.Windows.Forms.Timer timer = new() { Interval = 15 };
     Marker? marker;
     bool drawing;
@@ -25,16 +34,45 @@ internal sealed class PenCursor : IDisposable
 
     internal PenCursor() => timer.Tick += (_, _) => Refresh();
 
-    internal void Begin()
+    internal void Begin(bool contacts = false)
     {
+        this.contacts = contacts;
+        issued.Clear();
+        followed = false;
+        Recovery = null;
+        origin = GetPhysicalCursorPos(out var p) && Screen.PrimaryScreen?.Bounds.Contains(p) == true && !ButtonsHeld() ? p : null;
         drawing = true;
         Refresh();
         timer.Start();
     }
 
-    internal void End()
+    internal void Sent(Point point) => issued.Add(point);
+
+    internal async Task End(Point last)
     {
+        if (!drawing) return;
+        // Legacy pen-to-mouse promotion can leave the pointer at the exact last
+        // contact. Never move it during a drag or chase a user's new position.
+        if (!contacts && origin != null && issued.Contains(last))
+        {
+            await Task.Delay(24);
+            Refresh();
+            if (followed) Recovery = "left_in_place";
+            if (followed && origin is Point home && Screen.PrimaryScreen is { } primary &&
+                primary.Bounds.Contains(home) && !primary.Bounds.Contains(last))
+            {
+                var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+                if (GetCursorInfo(ref info) && (info.Flags & Suppressed) != 0 && info.Position == last &&
+                    !ButtonsHeld() && GetPhysicalCursorPos(out var current) && current == last)
+                {
+                    Recovery = SetPhysicalCursorPos(home.X, home.Y) && GetPhysicalCursorPos(out var result) &&
+                        result == home ? "restored" : "unconfirmed";
+                }
+            }
+        }
         drawing = false;
+        origin = null;
+        issued.Clear();
         // Bridge pen-up and the next stroke. The OS may remain suppressed
         // beyond this interval until the mouse moves again.
         releaseUntil = Environment.TickCount64 + 650;
@@ -45,15 +83,24 @@ internal sealed class PenCursor : IDisposable
     {
         var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
         bool tracking = drawing || Environment.TickCount64 < releaseUntil;
-        if (GetCursorInfo(ref info) && (tracking || (info.Flags & Suppressed) != 0) &&
-            Screen.PrimaryScreen is { } primary && primary.Bounds.Contains(info.Position))
+        bool read = GetCursorInfo(ref info);
+        bool main = read && Screen.PrimaryScreen?.Bounds.Contains(info.Position) == true;
+        if (drawing && read && origin != null)
+        {
+            if (main) origin = info.Position;
+            else if (issued.Contains(info.Position)) followed = true;
+            else origin = null;
+        }
+        bool hidden = (info.Flags & Suppressed) != 0 || info.Cursor == 0;
+        if (main && (contacts ? hidden : tracking || hidden))
         {
             marker ??= new Marker(info.Position);
-            marker.At(info.Position, (info.Flags & Suppressed) != 0 || info.Cursor == 0);
+            marker.At(info.Position, hidden);
+            timer.Interval = tracking ? 15 : 50;
             return;
         }
         marker?.Hide();
-        if (!tracking) timer.Stop();
+        if (!tracking) { timer.Stop(); timer.Interval = 15; }
     }
 
     public void Dispose()

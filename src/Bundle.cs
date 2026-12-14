@@ -6,7 +6,7 @@ namespace LiteControl;
 
 internal static class Bundle
 {
-    internal const string Version = "0.1.0-preview.1";
+    internal const string Version = "0.1.0-preview.2";
     internal static bool English => !System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
     internal static string Local => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LiteCUA");
     internal static string Exe => Environment.ProcessPath ?? throw new InvalidOperationException("Missing application path");

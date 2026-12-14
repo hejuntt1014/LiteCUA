@@ -17,6 +17,8 @@ internal sealed partial class Engine : IAsyncDisposable
     readonly Dictionary<nint, Target> targets = [];
     readonly Stopwatch idle = Stopwatch.StartNew();
     readonly PenCursor penCursor = new();
+    MotionStats? motion;
+    bool padAssist, requestedPad;
     readonly System.Windows.Forms.Timer timer = new() { Interval = 120 };
     string? session;
     EventWaitHandle? interrupt, turnEnded, displayClosed;
@@ -47,7 +49,10 @@ internal sealed partial class Engine : IAsyncDisposable
         {
             // Activation is an observation, not evidence of human intent. A posted
             // click can activate its target for less than one timer interval.
-            if (h != 0 && targets.ContainsKey(h)) foregroundEntries++;
+            if (h == 0) return;
+            if (targets.ContainsKey(h) || transient.ContainsKey(h) || (work != null &&
+                targets.ContainsKey(GetAncestor(h, 3)) && Screen.FromHandle(h).DeviceName == work.DeviceName))
+                foregroundEntries++;
         };
         hook = SetWinEventHook(3, 3, 0, onForeground, 0, 0, 0);
         timer.Tick += (_, _) => CheckInterrupts();
@@ -62,7 +67,9 @@ internal sealed partial class Engine : IAsyncDisposable
     void Pause(string why)
     {
         if (pauseReason != null) return;
+        motion?.Cancel();
         pauseReason = why;
+        seat = null;
         overview = null;
         frames.Clear();
         foreach (var t in targets.Values) t.Invalidate();
@@ -85,7 +92,11 @@ internal sealed partial class Engine : IAsyncDisposable
     {
         window_capture = true,
         virtual_display = true,
-        display_actions = new[] { "observe", "capture", "select", "click", "scroll" },
+        display_actions = new[] { "observe", "capture", "select", "click", "scroll", "drag", "right_click", "double_click", "type", "key" },
+        work_pointer = true,
+        mixed_windows = true,
+        touchpad_assist = true,
+        touchpad_gestures = true,
 #if LITECUA
         independent_pointer = true,
 #else
@@ -169,6 +180,9 @@ internal sealed partial class Engine : IAsyncDisposable
             fallback = fallback,
             display_issue = displayFailure?.Message,
             diagnostic = displayFailure?.Diagnostic,
+            mouse_on_work = work != null && LocalPointer.MouseOn(work.Bounds),
+            pad_assist = padAssist,
+            pad_mode = requestedPad ? "requested" : "automatic",
             paused = pauseReason != null,
             reason = pauseReason,
             foreground_entries = foregroundEntries,
@@ -183,6 +197,7 @@ internal sealed partial class Engine : IAsyncDisposable
     {
         if (session == null)
         {
+            requestedPad = q.Has("pad-assist");
             if (Environment.GetEnvironmentVariable("LITE_CONTROL_SCOPED") == "1")
             {
                 turnEnded = EventWaitHandle.OpenExisting(@"Local\HermesLite-End-" + q.Session);
@@ -200,7 +215,9 @@ internal sealed partial class Engine : IAsyncDisposable
 #endif
         if (q.Has("virtual") && work == null)
         {
+            requestedPad |= q.Has("pad-assist");
             Guard();
+            padAssist = PadSettings.Available(requestedPad);
             try
             {
                 var id = VirtualDisplay.Instance ?? throw new Problem("driver_required", "Install the work display driver in the local app first.");
@@ -269,8 +286,10 @@ internal sealed partial class Engine : IAsyncDisposable
         if (display == null) target.Refresh();
         if (display != null)
         {
+            seat = null;
             MayHaveActed = true;
             await target.Move(display, q.Has("fit"));
+            if (display == work) routeMode = "work";
             // Windows can restore an unrelated window over the new work area
             // when the display reconnects. Only raise the requested window.
             if (display == work && target.Live && !IsTopmost(h) && !target.CenterVisible())
@@ -306,6 +325,7 @@ internal sealed partial class Engine : IAsyncDisposable
             ? new { ok = true, released = (long)t.H, center_visible = t.CenterVisible(), topmost = t.Live && IsTopmost(t.H) }
             : new { ok = true, released = (long)t.H };
         frames.Remove(t.H); targets.Remove(t.H); t.Dispose();
+        ClearTransient();
         return result;
     }
     internal async Task<object> Dispatch(Request q)
@@ -316,7 +336,7 @@ internal sealed partial class Engine : IAsyncDisposable
         Check(session == null || session == q.Session, "workspace_busy", "A different session owns this workspace");
         RetireClosedTargets();
         if (q.Command is not ("peek" or "status" or "windows" or "displays") &&
-            !(q.Has("display") && q.Command is "click" or "scroll" or "select"))
+            !(q.Has("display") && (q.IsInput || q.Command == "select")))
             overview = null;
         if (q.Command == "peek") return session == null ? Offline(q) : Peek();
         idle.Restart();
@@ -421,7 +441,21 @@ internal sealed partial class Engine : IAsyncDisposable
         return result;
     }
 
-    async Task<object> Act(Request q, Target t)
+    async Task<object> Act(Request q, Target t, List<Point>? localPath = null, nint keyboard = 0)
+    {
+        // A popup may return activation to its owner as it closes. Protect
+        // both windows while the application is processing the request.
+        using var protection = new WorkActivation();
+        if (work != null && (t.Moved || transient.ContainsKey(t.H)))
+        {
+            if (targets.TryGetValue(GetAncestor(t.H, 3), out var owner) && owner != t && owner.Moved &&
+                owner.Live && work.Bounds.Contains(Win.Client(owner.H))) protection.Hold(owner);
+            protection.Hold(t);
+        }
+        return await Deliver(q, t, localPath, keyboard);
+    }
+
+    async Task<object> Deliver(Request q, Target t, List<Point>? localPath, nint keyboard)
     {
         Check(q.IsInput, "unknown_command", "Action unavailable");
         var saved = t.Current;
@@ -435,19 +469,63 @@ internal sealed partial class Engine : IAsyncDisposable
         {
             Verify();
             t.Match(q); t.Invalidate(); MayHaveActed = true;
+            if (keyboard == 0 || (q.Command == "key" && q.Need("key") is "Escape" or "Tab" or "Enter")) seat = null;
         }
         string effect;
+        object? input = null;
         string route = "window_message";
         switch (q.Command)
         {
-            case "key": effect = await Messages.Key(t, q, Begin, Verify); break;
+            case "key": effect = await Messages.Key(t, q, Begin, Verify, keyboard); break;
             case "right_click":
             case "double_click": effect = await Messages.Button(t, q, Begin, Verify); break;
             case "scroll": effect = await Messages.Scroll(t, q, Begin, Verify); break;
             case "click":
             case "drag":
-                var points = q.Command == "click" ? new List<Point> { Messages.PointOf(q) } : Stroke.Parse(q.Need("path"));
-                if (q.Options.GetValueOrDefault("via") == "pen")
+                var points = localPath ?? (q.Command == "click" ? new List<Point> { Messages.PointOf(q) } : Stroke.Parse(q.Need("path")));
+                var method = q.Options.GetValueOrDefault("via", "auto");
+                if (method == "auto" && (t.Moved || transient.ContainsKey(t.H)) && work != null)
+                {
+                    Check(work.Bounds.Contains(saved.Client) && instance != null && Topology.IsOwned(work, instance),
+                        "virtual_unavailable", "The window left the work display.");
+                    using var panel = q.Has("gesture-panel") ? new GesturePanel() : null;
+                    void CheckPanel()
+                    {
+                        Guard();
+                        Check(panel?.IsDisposed != true, "panel_closed", "Touchpad observation ended.");
+                    }
+                    var pointer = new LocalPointer(t, points);
+                    bool contacts = pointer.UsesContacts;
+                    route = contacts ? "work_contact" : "work_pointer";
+                    bool measure = q.Has("motion-stats");
+                    var activePad = contacts ? PadSettings.Read()?.Active : null;
+                    if (activePad == false) padAssist = false;
+                    if (activePad == true && !padAssist) padAssist = PadSettings.Available(requestedPad);
+                    bool assist = contacts && (padAssist || q.Has("pad-assist")) && activePad != false;
+                    Check(panel == null || (activePad == true && assist), "unsupported_panel", "Choose a work-screen touch surface with an active precision touchpad.");
+                    MotionStats? stats = measure || assist ? (motion ??= new MotionStats()) : null;
+                    stats?.Begin(assist, panel);
+                    try
+                    {
+                        if (panel != null) await panel.Ready(CheckPanel);
+                        else if (measure) await MotionStats.Baseline(CheckPanel);
+                        void CheckTarget() { Verify(); Check(panel?.IsDisposed != true, "panel_closed", "Touchpad observation ended."); }
+                        input = await pointer.Perform(contacts, Begin, CheckTarget, penCursor, TrackPointer, transient.ContainsKey(t.H), stats);
+                        if (measure)
+                        {
+                            if (panel != null)
+                            {
+                                while (!panel.Finished) { CheckPanel(); await Task.Delay(40); }
+                            }
+                            else await MotionStats.Baseline(CheckPanel);
+                            input = new { gesture = input, motion = stats!.Report(), panel = panel?.Results() };
+                        }
+                    }
+                    finally { stats?.End(); }
+                    effect = "unverified";
+                    RememberPointer(t, pointer, q.Command == "click" || Messages.IsEdit(pointer.Receiver));
+                }
+                else if (method == "pen")
                 {
                     Check(t.Moved && work != null && work.Bounds.Contains(saved.Client) &&
                         instance != null && Topology.IsOwned(work, instance), "virtual_unavailable", "Pen requires a visible window on the work display.");
@@ -456,7 +534,7 @@ internal sealed partial class Engine : IAsyncDisposable
                 }
                 else
                 {
-                    Check(!q.Has("via") || q.Need("via") == "message", "invalid_method", "Choose message or pen.");
+                    Check(method is "auto" or "message", "invalid_method", "Choose auto, message or pen.");
                     effect = await Messages.Gesture(t, points, Begin, Verify);
                 }
                 break;
@@ -466,12 +544,19 @@ internal sealed partial class Engine : IAsyncDisposable
                 Check(text.Length is > 0 and <= 1024 && !text.Any(char.IsControl), "invalid_text", "Use a single line of up to 1024 characters");
                 var via = q.Options.GetValueOrDefault("via", "auto");
                 Check(via is "uia" or "auto" || via == "message" && !q.Has("field"), "invalid_method", "Use uia with --field or explicit message without --field");
-                if (via == "message") effect = await Messages.Type(t, text, Begin, Verify);
+                if (via == "message") effect = await Messages.Type(t, text, Begin, Verify, keyboard);
                 else (effect, route) = await WindowProbe.Act(t, q, Begin);
                 break;
             default: throw new Problem("unknown_command", "Unrecognized input");
         }
-        await Task.Delay(145);
+        // Ink batches verify progress themselves. Keep the longer UI settling
+        // allowance for button actions, text controls and window messages.
+        await Task.Delay(transient.ContainsKey(t.H) ? 280 : route switch
+        {
+            "work_contact" => q.Command == "click" ? 200 : 10,
+            "work_pen" or "work_pointer" => q.Command == "drag" ? 40 : 75,
+            _ => 145
+        });
         CheckInterrupts();
         return new
         {
@@ -483,6 +568,8 @@ internal sealed partial class Engine : IAsyncDisposable
             paused = pauseReason != null,
             reason = pauseReason,
             foreground_entries = foregroundEntries - entries,
+            input,
+            pointer_recovery = route == "work_pen" ? penCursor.Recovery : null,
             recapture_required = true
         };
     }
@@ -490,11 +577,13 @@ internal sealed partial class Engine : IAsyncDisposable
     {
         if (closed) return;
         closed = true; timer.Stop(); penCursor.Dispose();
+        motion?.Dispose();
 #if LITECUA
         hud?.Dispose();
         standaloneOwner?.Dispose();
 #endif
         var errors = new List<string>();
+        ClearTransient();
         foreach (var t in targets.Values.Reverse())
         {
             try { await t.Return(); }

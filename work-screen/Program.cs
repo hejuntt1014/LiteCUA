@@ -80,6 +80,8 @@ internal static class Program
             if (Bridge.Label is string binding)
             {
                 request.Options["session"] = binding;
+                Problem.Check(!request.Has("gesture-panel") && request.Options.GetValueOrDefault("via") != "desktop",
+                    "local_only", "Interactive diagnostics are local-only.");
                 if (request.Command == "resume" && Environment.GetEnvironmentVariable("LITE_CONTROL_OPERATOR") != "1")
                     throw new Problem("user_takeover", "Use the Lite controls to hand the screen back.");
                 if (Bridge.Only && request.Command == "move" && request.Need("display") != "virtual")
@@ -168,7 +170,7 @@ internal static class Program
                 await pipe.ConnectAsync(6000);
             }
         }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Command == "stop" ? 45 : 20));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Has("gesture-panel") ? 130 : request.Command == "stop" ? 45 : 20));
         try
         {
             await Wire.Write(pipe, packet, timeout.Token);
@@ -192,7 +194,7 @@ internal static class Worker
     internal static readonly string PipeName = Desktop;
 #endif
     private static string MutexName => @"Local\" + Desktop;
-    internal static string PauseName(string session) => MutexName + "-pause-" + session;
+    internal static string PauseName(string session) => @"Local\" + PipeName + "-pause-" + session;
     internal static int CloseIdleDisplay()
     {
         using var singleton = new Mutex(false, MutexName, out bool first);
