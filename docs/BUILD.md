@@ -23,6 +23,8 @@ Use a signed-in Windows test desktop. Leave unrelated apps and private data off 
 dotnet build work-screen/tests/Fixture -c Release
 node tests/mcp.mjs
 node tests/mcp.mjs --feedback
+node tests/mcp.mjs --sequence
+node tests/mcp.mjs --sequence --virtual
 node tests/mcp.mjs --virtual
 .\work-screen\tests\run.ps1 -Virtual
 ```

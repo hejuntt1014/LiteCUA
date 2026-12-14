@@ -46,7 +46,7 @@ internal static class Standalone
         }
         if (args is ["--version"] or ["version"]) { Console.WriteLine("LiteCUA " + Bundle.Version); return 0; }
         if (args is ["licenses"]) return Print(Bundle.Licenses());
-        if (args is ["skill"]) { Console.Write(Bundle.Skill); return 0; }
+        if (args is ["skill"] or ["skill", "--session", _]) { Console.Write(Bundle.Skill); return 0; }
         if (args[0] is "clients" or "install" or "uninstall" or "update" or "doctor")
             return Print(Integration.Run(args));
         if (args is ["help"] or ["-h"] or ["--help"])

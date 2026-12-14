@@ -92,7 +92,7 @@ Get-Content .\SHA256SUMS.txt
 
 右上角的预览窗可以拖动、缩放或最小化。需要登录时，智能体可以只交回相关窗口。按 **Esc** 或点击顶部的 **停止** 结束控制。
 
-写脚本时，可以[在操作后直接获取截图](docs/API.md#return-an-image-with-an-action)，或等指定窗口、控件出现后再继续。填写表单时，`inspect` 列出可用控件，`fill` 逐栏填写并回读核对。
+连续操作可以用 [`act_sequence`](docs/API.md#run-a-sequence) 一次完成，最后[返回一张截图](docs/API.md#return-an-image-with-an-action)。如果下一步取决于页面内容，可以等指定窗口或控件出现后再继续。`inspect` 能同时返回控件和截图，方便核对位置。
 
 ## 让智能体安装
 

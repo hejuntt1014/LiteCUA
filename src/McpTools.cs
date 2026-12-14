@@ -18,9 +18,10 @@ internal sealed class McpTools(bool padAssist)
         ["use_window"] = ("Bind a PID and HWND and return its image. Use placement=work to move it or placement=here to keep it where it is. A dialog on another screen can be bound separately, without finishing the task.", "pid! window! placement fit"),
         ["capture"] = ("Get a fresh PNG and revision, optionally waiting for an after condition. Choose a window (client pixels) or virtual display (display pixels).", "window display after timeout_ms crop label"),
         ["observe"] = ("Refresh geometry and revision without pixels, for scripts between verified strokes. Capture to check the actual result.", "window display"),
-        ["inspect"] = ("List actionable controls, supported actions and states with a new window revision. Labels are opt-in.", "window! labels"),
+        ["inspect"] = ("List controls, actions and states. Use image=true for a PNG with the same revision, labels=true for accessible names.", "window! labels image"),
         ["read"] = ("Read one inspected text field or visible grid cell. Row and column are zero-based. Limited to 2048 characters.", "window! revision! field! row column"),
         ["act"] = ("Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first.", "action! window display revision! x y via path steps field text key after timeout_ms crop label value entries"),
+        ["act_sequence"] = ("Run known actions in order on one window or work display with one revision. Each item uses act arguments without target or revision. Add after=auto for one final image. Stops on errors or layout changes. Check completed and one-based failed_step before resuming.", "window display revision! actions! after timeout_ms crop label"),
         ["release"] = ("Restore one window. For human assistance use primary=true with its PID, then wait for the person before re-binding.", "window! primary pid"),
         ["finish"] = ("Return all windows and close the work screen. Call before ending the task, including on failure.", "")
     };
@@ -28,11 +29,16 @@ internal sealed class McpTools(bool padAssist)
     static object Schema(string key) => key switch
     {
         "window" or "pid" or "field" => new { type = "integer", minimum = 1 },
+        "actions" => new { type = "array", minItems = 1, maxItems = Engine.MaxActions,
+            items = new { type = "object", additionalProperties = false, required = new[] { "action" },
+                properties = Keys("action x y via path steps field text key value entries delay_ms").ToDictionary(k => k,
+                    k => k == "action" ? new { type = "string", @enum = Request.Inputs } : Schema(k)) } },
+        "delay_ms" => new { type = "integer", minimum = 0, maximum = 5000, description = "Optional delay before this step." },
         "x" or "y" or "row" or "column" => new { type = "integer", minimum = 0 },
         "steps" => new { type = "integer", minimum = -10, maximum = 10, description = "Non-zero wheel notches. Negative scrolls down." },
-        "fit" or "titles" or "labels" or "primary" => new { type = "boolean" },
+        "fit" or "titles" or "labels" or "primary" or "image" => new { type = "boolean" },
         "via" => new { type = "string", @enum = new[] { "pen", "message", "uia", "auto" }, description = "Prefer auto for work-screen gestures. Explicit pen can take over the system pointer. Use UIA with inspected fields." },
-        "action" => new { type = "string", @enum = new[] { "click", "drag", "scroll", "select", "cursor", "type", "invoke", "key", "right_click", "double_click", "toggle", "choose", "expand", "collapse", "range", "scroll_to", "fill" } },
+        "action" => new { type = "string", @enum = Request.Inputs.Concat(["select", "cursor"]) },
         "after" => new { type = "string", @enum = new[] { "auto", "stable", "changed", "window_appeared", "window_closed", "element_appeared", "element_enabled" },
             description = "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state." },
         "label" => new { type = "string", description = "Exact accessible name for element conditions." },
@@ -77,10 +83,10 @@ internal sealed class McpTools(bool padAssist)
             foreach (var p in args.EnumerateObject())
             {
                 Check(keys.Contains(p.Name) || keys.Contains(p.Name + "!"), "invalid_argument", "Unexpected field: " + p.Name);
-                bool flag = p.Name is "titles" or "labels" or "fit" or "primary" or "crop";
+                bool flag = p.Name is "titles" or "labels" or "fit" or "primary" or "crop" or "image";
                 bool number = p.Name is "x" or "y" or "steps" or "pid" or "window" or "field" or "timeout_ms" or "row" or "column";
                 Check(flag ? p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False :
-                    p.Name == "entries" ? p.Value.ValueKind == JsonValueKind.Array :
+                    p.Name is "entries" or "actions" ? p.Value.ValueKind == JsonValueKind.Array :
                     number ? p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt64(out _) :
                     p.Value.ValueKind == JsonValueKind.String, "invalid_argument", "Invalid value for " + p.Name);
                 if (flag && !p.Value.GetBoolean()) continue;
@@ -150,12 +156,17 @@ internal sealed class McpTools(bool padAssist)
             ct.ThrowIfCancellationRequested();
             return await CaptureAfterMove(options["window"], move, ct);
         }
-        if (name == "capture") options["inline"] = "true";
+        if (name == "capture" || name == "inspect" && options.Remove("image")) options["inline"] = "true";
+        if (name == "act_sequence")
+        {
+            name = "sequence";
+            if (options.ContainsKey("after")) options["inline"] = "true";
+        }
         if (name == "act")
         {
             name = options["action"];
             options.Remove("action");
-            Check(new Request(name, options).IsInput || name is "select" or "cursor",
+            Check(name != "sequence" && (new Request(name, options).IsInput || name is "select" or "cursor"),
                 "invalid_action", "Unsupported action.");
             if (options.ContainsKey("after")) options["inline"] = "true";
             if (options.ContainsKey("via"))

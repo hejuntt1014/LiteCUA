@@ -9,14 +9,26 @@ Use the local `litecua` MCP server. It controls this Windows login. Keep the use
 
 1. Find the intended app with `windows` (executable name, optionally titles). Reuse the exact PID and window handle. If the app is closed, open it with the client's normal local launcher when appropriate, then list windows again.
 2. Call `start` once. Choose each window independently with `use_window` and both IDs. Use `placement: work` to move a window to the work screen, or `placement: here` to operate it where it already is. Mix both in one task. Only use `fit: true` when moving. With no placement, the default is work. Starting with `mode: window` defaults to here and defers opening the work screen until needed. A repeated start with an explicit mode changes only the default for future bindings. Respect any user restriction on main-screen interaction.
-3. For visual work use `capture` with a window handle, or `display: virtual` for the whole work screen, especially after a dialog appears. All coordinates are physical pixels relative to that image. Use the original PNG dimensions if the client resized it. Recheck the viewport after moving or resizing. If `viewport_changing` is true, verify the new layout before precise input. Between planned strokes use `observe` with the window for a new revision without pixels. Check each group with a fresh image.
+3. For visual work use `capture` with a window handle, or `display: virtual` for the whole work screen, especially after a dialog appears. All coordinates are physical pixels relative to that image. Use the original PNG dimensions if the client resized it. Recheck the viewport after moving or resizing. If `viewport_changing` is true, verify the new layout before precise input.
 4. Give `act` a fresh revision for the same target. Prefer `display: virtual` to work across visible windows and related popups. Use image coordinates for clicks, scrolling and drags. A drag accepts one SVG stroke such as `M 40 80 Q 95 25 150 90`. Leave `via` unset for automatic routing. Verify that the first stroke appeared. Explicit `via: pen` may take over the user's mouse, so keep it out of parallel work.
    For display text or keys, click the intended input first. Check its recipient and `pointer.keyboard` on a new observation. A logical target does not guarantee an active editor. For accessible controls use a window, `inspect` and its field revision. Respect existing drafts. Some dialogs can briefly activate their app. Check `foreground_entries` and the pixels before proceeding.
 5. When you need the next image, include `after: "auto"` in `act`. Use the returned PNG and revision directly. With no feedback requested, call `capture` to check the result. A posted event can succeed without changing the app. On stale geometry, occlusion, a timeout or an uncertain result, inspect the current pixels before deciding whether to retry. Check the recipient and outcome of any send to avoid duplicates. Do not substitute the system mouse or force focus.
 6. For human help, `release` just that window with its PID and `primary: true`. Wait for the person to finish. Recheck the target before moving it back. Respect pause, Esc and user stops. Do not resume or reopen automatically after a user stop.
 7. Call `finish` as soon as desktop work ends, including on failure. A connected MCP client can outlive the conversation.
 
+## Group known steps
+
+Prefer `act_sequence` (CLI `sequence`) when the next steps are predictable. Use one window or display, one revision and an `actions` array. Each item is an input from `act` without the target or revision. You can mix actions and repeat any input, including separate drags. Use `after: "auto"` for one final image. Omit it for a compact result when pixels are unnecessary.
+
+```json
+{"window":123,"revision":"FROM_CAPTURE","actions":[{"action":"click","x":86,"y":42},{"action":"drag","path":"M 80 104 L 230 104"}],"after":"auto"}
+```
+
+Use up to 64 steps. Stop at decisions that require new pixels, scrolling to unknown content, or a different window. A sequence checks window identity and geometry but cannot tell if a page changed inside the same control. Review `completed`, `failed_step` (one-based), `failed_step_attempted` and the current result. Never replay the full list after interruption. Keep submission separate from preparing a form.
+
 ## Feedback and forms
+
+Use `inspect` with `image: true` (CLI `--output NEW_ABSOLUTE.png`) for pixels and controls sharing one revision. Match labels to bounds when the visible caption differs. For a popup, check `appeared_windows` or `wait.appeared_windows` for its PID, owner and attachment status. Use the returned revision only for the target named in `frame`. Bind the popup separately before inspecting it.
 
 - For a specific condition set `after` to `changed`, `window_appeared`, `window_closed`, `element_appeared` or `element_enabled`. Use an exact accessible `label` for elements. Check `wait.matched` independently of `effect`. If a window closes or is blocked, check `wait.appeared` and the window list. Never replay input on observation failure.
 - Use `crop: true` with `after` only when you already know the surrounding view. Add `image_region.x` and `.y` to coordinates in the returned PNG. Use a full image if orientation is unclear.

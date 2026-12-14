@@ -17,8 +17,9 @@ const fixture = join(project, 'work-screen/tests/Fixture/bin/Release/net8.0-wind
 const folder = mkdtempSync(join(tmpdir(), 'litecua-'))
 const smoke = process.argv.includes('--smoke')
 const feedback = process.argv.includes('--feedback')
+const sequence = process.argv.includes('--sequence')
 const flags = [folder]
-if (feedback) flags.push('--feedback')
+if (feedback || sequence) flags.push('--feedback')
 if (!virtual && !feedback) flags.push('--topmost')
 const app = smoke ? null : spawn(fixture, flags, { windowsHide: true, stdio: 'ignore' })
 const path = join(folder,'state.json')
@@ -74,7 +75,7 @@ async function connect() {
       assert.equal(r.isError,false,JSON.stringify(data).slice(0,300))
       assert.equal(data.ok,true)
     }
-    if(!error && (['capture','use_window'].includes(name) || args.after) && !data.frame_unavailable){
+    if(!error && (['capture','use_window'].includes(name) || args.after || args.image) && !data.frame_unavailable){
       const img=r.content[1]
       assert.equal(img.type,'image')
       assert.equal(img.mimeType,'image/png')
@@ -97,6 +98,91 @@ async function connect() {
   }
   return {call,send,request,disconnect}
 }
+async function verifyDisplaySequence(c,window){
+  const image=await c.call('capture',{display:'virtual'})
+  const client=image.windows.find(w=>w.window===window).client
+  const x=client.x+350,y=client.y+270
+  const actions=[
+    {action:'click',x,y},
+    {action:'drag',path:`M ${x} ${y+8} L ${x+45} ${y+18}`},
+    {action:'drag',path:`M ${x+5} ${y+32} L ${x+65} ${y+34}`},
+    {action:'scroll',x,y,steps:-1}
+  ]
+  const args={display:'virtual',revision:image.revision,actions,after:'auto'}
+  const response=await c.call('act_sequence',args)
+  assert.equal(response.completed,4)
+  assert.equal(response.frame.scope,'virtual')
+  assert.ok(response.revision!==image.revision)
+  assert.equal(state().downs,3)
+  assert.equal(state().ups,3)
+  assert.equal(state().wheel,-1)
+  await c.call('act_sequence',{...args,after:undefined},'stale_observation')
+  console.log('PASS composed work display, independent gestures, final image and stale sequence rejection')
+  await c.call('finish')
+  await c.disconnect()
+}
+
+async function verifySequence(c,window,first) {
+  const send=(revision,actions,options={},error=null)=>c.call('act_sequence',{window,revision,actions,...options},error)
+  const click={action:'click',x:395,y:288}
+  const bad=await send(first.revision,[click,{action:'drag',path:[[1,2],[2,3]]}],{},'invalid_step_type')
+  assert.match(bad.error,/SVG string/)
+  assert.equal(bad.completed,0)
+  const invalid=await send(first.revision,[click,{action:'drag',path:'M1 2'}],{},'invalid_path')
+  assert.equal(invalid.completed,0)
+  assert.equal(invalid.failed_step,2)
+  const mix=await send(first.revision,[click,{action:'scroll',steps:-1,x:397,y:296},{action:'key',key:'F4'},{action:'double_click',x:398,y:286}],{after:'auto'})
+  assert.equal(mix.completed,4)
+  assert.equal(state().downs,2)
+  assert.equal(state().wheel,-1)
+  assert.equal(state().navigationUps,1)
+  assert.equal(state().doubleClicks,1)
+  assert.ok(mix.revision && mix.wait.matched)
+  await send(first.revision,[click],{},'stale_observation')
+  const steps=Array.from({length:6},(_,i)=>({action:'drag',path:'M 368 '+(290+i*5)+' L 433 '+(290+i*5)}))
+  const before=state().ups
+  const beforeDown=state().downs
+  const begin=performance.now()
+  let revision=mix.revision
+  for (const step of steps) {
+    await c.call('act',{window,revision,...step})
+    revision=(await c.call('observe',{window})).revision
+  }
+  const single=performance.now()
+  const group=await send(revision,steps)
+  const end=performance.now()
+  assert.equal(group.completed,steps.length)
+  await until(()=>state().ups===before+steps.length*2,'paired drags')
+  assert.equal(state().downs-beforeDown,state().ups-before)
+  console.log('PASS mixed inputs and six drags, single+observe '+Math.round(single-begin)+' ms, sequence '+Math.round(end-single)+' ms')
+  let ui=await c.call('inspect',{window,labels:true,image:true})
+  const field=name=>ui.fields.find(f=>f.label===name).field
+  const form=await send(ui.revision,[{action:'type',field:field('ProbeField'),text:'alpha'},{action:'toggle',field:field('Options'),value:'on'},{action:'type',field:field('Second'),text:'beta'}],{after:'auto'})
+  assert.equal(form.effect,'verified')
+  assert.equal(state().edit,'alpha')
+  ui=await c.call('inspect',{window,labels:true})
+  assert.equal((await c.call('read',{window,field:field('Second'),revision:ui.revision})).text,'beta')
+  const shifted=state().downs
+  const pending=send(ui.revision,[click,{...click,delay_ms:550}],{},'target_changed')
+  await until(()=>state().downs===shifted+1,'first click')
+  writeFileSync(join(folder,'shift'),'once')
+  const stopped=await pending
+  assert.equal(stopped.completed,1)
+  assert.equal(stopped.failed_step,2)
+  assert.equal(state().downs,shifted+1)
+  ui=await c.call('inspect',{window,labels:true})
+  const popup=await send(ui.revision,[{action:'invoke',field:field('Dialog')},click],{after:'auto'},'windows_changed')
+  assert.equal(popup.completed,1)
+  assert.equal(popup.failed_step_attempted,false)
+  assert.ok(popup.wait.appeared.length)
+  assert.ok(popup.appeared_windows.some(w=>w.pid===app.pid && w.owner_window===window && !w.attached))
+  assert.equal(popup.frame.target.window,window)
+  assert.equal(state().downs,shifted+1)
+  console.log('PASS UIA, moved window, popup interruption, partial progress')
+  await c.call('finish')
+  await c.disconnect()
+}
+
 async function verifyFeedback(c,window) {
   const inspect=()=>c.call('inspect',{window,labels:true})
   let ui=await inspect()
@@ -173,6 +259,15 @@ async function runFixture(){
     await c.call('capture',{window,output:'X:/not-allowed'},'invalid_argument')
     const first=await c.call('use_window',target)
     assert.equal(first.target.pid,app.pid)
+    if(sequence && virtual){
+      await verifyDisplaySequence(c,window)
+      await until(()=>String(rect())===String(initial),'return after display sequence')
+      return
+    }
+    if(sequence){
+      await verifySequence(c,window,first)
+      return
+    }
     if(feedback){
       await verifyFeedback(c,window)
       return
@@ -212,20 +307,24 @@ async function runFixture(){
     await c.call('finish')
     await until(()=>String(rect())===String(initial),'return')
     await c.disconnect()
-    for (const how of ['cancel','eof','crash']) {
+    for (const how of ['cancel','cancel_sequence','eof','crash']) {
       const s=await connect()
       await s.call('start',{mode})
       const snap=await s.call('use_window',target)
-      if(how==='cancel'){
+      if(how==='cancel' || how==='cancel_sequence'){
         const downs=state().downs
-        s.send({id:'gesture',method:'tools/call',params:{name:'act',arguments:{
-          window, revision:snap.revision,action:'drag',path:'M50 162 '+ 'L355 170 L50 162 '.repeat(6)
-        }}})
+        const drag={action:'drag',path:'M50 162 '+ 'L355 170 L50 162 '.repeat(6)}
+        const args={window, revision:snap.revision}
+        const params=how==='cancel'
+          ? {name:'act',arguments:{...args,...drag}}
+          : {name:'act_sequence',arguments:{...args,actions:[drag,{action:'click',x:95,y:150}]}}
+        s.send({id:'gesture',method:'tools/call',params})
         await until(()=>state().downs>downs,'held gesture')
         s.send({method:'notifications/cancelled',params:{requestId:'gesture',reason:'test'}})
         await s.request('ping',{})
         await until(()=>state().downs===state().ups,'released gesture')
         await until(()=>!status().running && status().ok,'cancel cleanup',18)
+        assert.equal(state().downs,downs+1)
       }
       await s.disconnect(how==='crash')
       await until(()=>String(rect())===String(initial),'return after '+how)

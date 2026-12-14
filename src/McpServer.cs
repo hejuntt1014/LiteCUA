@@ -94,7 +94,7 @@ internal sealed class McpServer(bool padAssist)
                 protocolVersion = Versions.Contains(version.ToString()) ? version.ToString() : Versions[0],
                 capabilities = new { tools = new { listChanged = false } },
                 serverInfo = new { name = "litecua", version = Bundle.Version },
-                instructions = "Start once. use_window can mix placement=work and placement=here in one task. If a dialog is missing, list windows on all screens, verify its owner and bind the dialog separately. Use its window revision to act. After a handoff wait for the user. Finish at task end. Never restart automatically after a user stop."
+                instructions = "Start once. use_window can mix placement=work and placement=here. Use act_sequence for predictable steps with one revision and after=auto for one final PNG. Use act when the next step depends on the result. On interruption check completed and failed_step before resuming. Bind dialogs separately after checking their owner. Finish at task end. Never restart automatically after a user stop."
             } });
             return;
         }

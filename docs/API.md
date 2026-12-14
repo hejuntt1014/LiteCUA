@@ -43,9 +43,10 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `use_window` | Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
 | `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline PNG. |
 | `observe` | Fresh geometry and a revision for `window` or `display: "virtual"` without pixels. Use in a verified batch and recapture to check results. |
-| `inspect` | `window` and optional `labels: true`. Returns field IDs, available actions and state. |
+| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and a PNG sharing one revision. |
 | `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
+| `act_sequence` | One target and `revision`, 1–64 input objects in `actions`, optional final feedback. |
 | `release` | `window` restores its original position. Add matching `pid` and `primary: true` to hand it to the user. |
 | `finish` | Return all managed windows and close the work screen. The driver remains installed. |
 
@@ -66,6 +67,24 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `choose`, `expand`, `collapse` | An inspected field offering the requested action. |
 | `range`, `scroll_to` | `field` and a numeric string in `value`. Use the reported range or a vertical percentage from 0 to 100. |
 | `fill` | `entries` contains one to eight distinct `{"field":1,"text":"Ada"}` items from a single inspection. Requires empty, writable fields. |
+
+### Run a sequence
+
+Call `act_sequence` over MCP, or pass this UTF-8 JSON to `LiteCUA.exe request` with a `"command":"sequence"` and your session label added. You can also pass the array to `sequence --actions`.
+
+```json
+{"window":123456,"revision":"FROM_CAPTURE","actions":[
+  {"action":"click","x":86,"y":42},
+  {"action":"key","key":"Tab"},
+  {"action":"scroll","x":320,"y":250,"steps":-2}
+],"after":"auto"}
+```
+
+Each step takes the arguments of an input action. Set the target, revision and feedback once. A step can include `delay_ms` from 0 to 5000 before execution. Window fields refer to the original inspection. On the display, text and keys still require a valid clicked recipient. Each drag presses and releases independently. The request must fit in 128 KiB including JSON framing.
+
+Check `completed` and each step's `effect`. A posted event remains unverified. A changed window stack, stale layout, rejected action or unknown effect stops further input. `failed_step` starts at 1 and `failed_step_attempted` flags a potentially delivered step. Inspect the result before sending only the remaining actions. No previous action is rolled back. Use separate calls for decisions that depend on changing content inside an otherwise unchanged window.
+
+When a window change interrupts a sequence, `appeared_windows` describes the new windows at interruption. If you requested feedback, prefer `wait.appeared_windows` for the latest IDs, PIDs, owners and attachment status at the end of the wait. The revision in a returned frame still refers to its original target. Use `use_window` (CLI `attach` or `move`) for a new dialog. Request titles separately with `windows` if needed.
 
 ### Return an image with an action
 
