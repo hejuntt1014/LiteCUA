@@ -18,8 +18,14 @@ const folder = mkdtempSync(join(tmpdir(), 'litecua-'))
 const smoke = process.argv.includes('--smoke')
 const feedback = process.argv.includes('--feedback')
 const sequence = process.argv.includes('--sequence')
+const targeting = process.argv.includes('--targeting')
+const nativeInput = process.argv.includes('--native-input')
+const pointerModes = process.argv.includes('--pointer-modes')
 const flags = [folder]
-if (feedback || sequence) flags.push('--feedback')
+if (pointerModes) flags.push('--primary','--activatable','--test-mouse')
+if (process.argv.includes('--system-dpi')) flags.push('--system-dpi')
+if (nativeInput) flags.push('--primary','--activatable','--tree')
+if (feedback || sequence || targeting) flags.push('--feedback')
 if (!virtual && !feedback) flags.push('--topmost')
 const app = smoke ? null : spawn(fixture, flags, { windowsHide: true, stdio: 'ignore' })
 const path = join(folder,'state.json')
@@ -116,6 +122,7 @@ async function verifyDisplaySequence(c,window){
   assert.equal(state().downs,3)
   assert.equal(state().ups,3)
   assert.equal(state().wheel,-1)
+  assert.ok(state().maxY<state().height,'drag stayed inside the client at the target DPI')
   await c.call('act_sequence',{...args,after:undefined},'stale_observation')
   console.log('PASS composed work display, independent gestures, final image and stale sequence rejection')
   await c.call('finish')
@@ -183,6 +190,36 @@ async function verifySequence(c,window,first) {
   await c.disconnect()
 }
 
+async function verifyClickedFields(c,window){
+  const inspect=()=>c.call('inspect',{window,labels:true})
+  const ui=await inspect()
+  function click(name){
+    const b=ui.fields.find(f=>f.label===name).bounds
+    return {action:'click',x:b.x+8,y:b.y+8}
+  }
+  const first=click('ProbeField'),second=click('Second')
+  const actions=[first,{action:'type',text:'箱号42'},second,{action:'type',via:'message',text:'3'}]
+  const delivered=await c.call('act_sequence',{window,revision:ui.revision,actions,after:'auto'})
+  assert.equal(delivered.completed,4)
+  assert.equal(delivered.results[1].effect,'verified')
+  assert.equal(delivered.results[3].effect,'verified')
+  const current=await inspect()
+  for(const [name,text] of [['ProbeField','箱号42'],['Second','3']]){
+    const field=current.fields.find(f=>f.label===name).field
+    const read=await c.call('read',{window,revision:current.revision,field})
+    assert.equal(read.text,text)
+  }
+  const stopped=await c.call('act_sequence',{window,revision:current.revision,
+    actions:[first,{action:'type',text:'overwrite'},{action:'click',x:392,y:32}]},'occupied_field')
+  assert.equal(stopped.completed,1)
+  assert.equal(stopped.failed_step_attempted,false)
+  assert.equal(state().clicks,0)
+  assert.equal(state().edit,'箱号42')
+  await c.call('finish')
+  await c.disconnect()
+  console.log('PASS native click/type sequence, verified readback and occupied field interruption')
+}
+
 async function verifyFeedback(c,window) {
   const inspect=()=>c.call('inspect',{window,labels:true})
   let ui=await inspect()
@@ -228,6 +265,14 @@ async function verifyFeedback(c,window) {
 }
 
 if(smoke){
+  const cli=(...args)=>JSON.parse(execFileSync(exe,args,{encoding:'utf8',windowsHide:true}))
+  const file=join(folder,'本机 请求.json')
+  writeFileSync(file,'\ufeff'+JSON.stringify({command:'status'}))
+  assert.equal(cli('request',file).running,false)
+  assert.equal(cli('request','--file',file).running,false)
+  assert.deepEqual(cli('help','request'),cli('request','--help'))
+  assert.deepEqual(cli('windows','--app','NonexistentTestApp-202612','--titles','true').windows,[])
+  console.log('PASS CLI request files, UTF-8 BOM, help and explicit boolean flags')
   const client=await connect()
   try{
     const s=await client.call('status')
@@ -259,6 +304,73 @@ async function runFixture(){
     await c.call('capture',{window,output:'X:/not-allowed'},'invalid_argument')
     const first=await c.call('use_window',target)
     assert.equal(first.target.pid,app.pid)
+    if(pointerModes){
+      assert.equal(first.target.foreground,true,'foreground test requires the blank fixture to be active')
+      const point={x:260,y:206}
+      const drag={action:'drag',path:'M 60 159 L 260 206'}
+      const run=async(step,error=null)=>{
+        const {revision}=await c.call('observe',{window})
+        return c.call('act',{window,revision,via:'foreground',...step},error)
+      }
+      for (const step of [{action:'click',...point},{action:'scroll',...point,steps:-1},drag]){
+        const result=await run(step)
+        console.log(step.action, result.pointer_recovery)
+        assert.equal(result.pointer_recovery,'restored')
+        await until(()=>state().atOrigin,'independent pointer returns',5)
+      }
+      const shared=await c.call('start',{mode,pointer:'shared'})
+      assert.equal(shared.pointer_mode,'shared')
+      const result=await run(drag)
+      assert.equal(result.pointer_recovery,'shared')
+      await until(()=>state().atEndpoint,'shared endpoint',5)
+      const obs=await c.call('observe',{window})
+      await c.call('act',{action:'click',window,revision:obs.revision,x:100,y:160})
+      assert.ok(state().atEndpoint,'shared background click leaves physical pointer in place')
+      await c.call('start',{mode,pointer:'independent'})
+      writeFileSync(join(folder,'intervene'),'once')
+      const {revision}=await c.call('observe',{window})
+      const rpc=await c.request('tools/call',{name:'act',arguments:{window,revision,via:'foreground',...drag}})
+      const stopped=JSON.parse(rpc.content[0].text)
+      assert.ok(['target_changed','pointer_changed'].includes(stopped.code),JSON.stringify(stopped))
+      await until(()=>state().atTakeover && state().ups===state().downs,'takeover and balanced buttons',8)
+      console.log('PASS shared endpoint, background click, physical interference abort and no snap-back')
+      await c.call('finish')
+      await c.disconnect()
+      return
+    }
+    if(nativeInput){
+      const ui=await c.call('inspect',{window,tree:true,labels:true,image:true})
+      assert.ok(ui.tree.nodes.some(n=>n.role==='Text' && n.label==='Static sample'))
+      assert.ok(ui.tree.nodes.some(n=>n.field>0 && n.label==='ProbeField'))
+      const marker=await c.call('act',{window,revision:ui.revision,action:'cursor',x:90,y:185})
+      assert.equal(marker.screen_x,ui.target.client.x+90)
+      const hovered=await c.call('act',{window,revision:ui.revision,action:'hover',x:90,y:185,after:'auto'})
+      assert.equal(hovered.route,'window_message')
+      assert.equal(state().downs,0)
+      const typing={window,action:'type',via:'foreground',text:'native-input',revision:hovered.revision}
+      if(!hovered.frame.target.foreground){
+        await c.call('act',typing,'not_foreground')
+        assert.equal(state().edit,'')
+        console.log('PASS tree, cursor, hover and refusal on inactive test window')
+      }else{
+        const typed=await c.call('act',{...typing,after:'auto'})
+        assert.equal(state().edit,'native-input')
+        const result=await c.call('act_sequence',{window,revision:typed.revision,actions:[
+          {action:'key',key:'Ctrl+A',via:'foreground'},
+          {action:'type',text:'verified',via:'foreground'}
+        ]})
+        assert.equal(result.completed,2)
+        assert.equal(state().edit,'verified')
+        console.log('PASS tree, cursor, hover, foreground typing and Ctrl+A on the focused test editor')
+      }
+      await c.call('finish')
+      await c.disconnect()
+      return
+    }
+    if(targeting){
+      await verifyClickedFields(c,window)
+      return
+    }
     if(sequence && virtual){
       await verifyDisplaySequence(c,window)
       await until(()=>String(rect())===String(initial),'return after display sequence')

@@ -40,7 +40,7 @@ internal static partial class Messages
         {
             // RichEdit expects a pointer for EM_CHARFROMPOS, not packed x/y.
             if (Win.Class(h).StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase) || count > 65534) return false;
-            var hit = Read(0x00d7, 0, Packed(Win.Local(h, absolute)));
+            var hit = Read(0x00d7, 0, Packed(Win.LogicalLocal(h, absolute)));
             if (hit == -1) return false;
             index = (int)(hit & 65535);
             if (index > count) return false;
@@ -114,7 +114,7 @@ internal static partial class Messages
         return "unverified";
     }
 
-    internal static async Task<string> Button(Target t, Request req, Action begin, Action verify)
+    internal static async Task<string> Button(Target t, Request req, Action begin, Action verify, Action<Point, PointerPhase> feedback)
     {
         Point screen = Absolute(t, PointOf(req));
         nint child = Recipient(t, screen);
@@ -128,12 +128,13 @@ internal static partial class Messages
             verify();
             Check(Recipient(t, screen) == child, "target_changed", "Control changed between clicks.");
             Send(child, right ? 0x204u : i == 0 ? 0x201u : 0x203u, right ? 2 : 1, local);
-            try { await Task.Delay(30); verify(); }
+            try { feedback(screen, PointerPhase.Down); await Task.Delay(30); verify(); }
             finally
             {
                 if (t.Live && Pid(child) == t.Id && GetAncestor(child, 2) == t.H)
                     Send(child, right ? 0x205u : 0x202u, 0, local);
             }
+            feedback(screen, PointerPhase.Up);
         }
         return "unverified";
     }

@@ -69,6 +69,12 @@ internal sealed class WindowProbe : IDisposable
     }
 
     object Identity => new { pid = target.Id, hwnd = (long)target.H, marker = target.Marker };
+    internal static async Task<(string effect, string route)> WriteClicked(Target t, nint edit, string text, Action begin)
+    {
+        using var probe = new WindowProbe(t, false);
+        var result = await probe.Exchange(new { probe.Identity, edit = (long)edit, text }, begin);
+        return (result.GetProperty("effect").GetString()!, result.GetProperty("route").GetString()!);
+    }
     internal async Task<JsonElement> ReadControl(Request request)
     {
         try { return await Exchange(request); }
@@ -93,15 +99,25 @@ internal sealed class WindowProbe : IDisposable
         return s.GetProperty("matched").GetBoolean();
     }
 
-    internal static async Task<JsonElement> Inspect(Target t, bool labels)
+    internal sealed record Inspection(JsonElement Fields, JsonElement? Tree);
+    readonly Dictionary<int, Point> centers = [];
+    internal Point? Center(int field) => centers.TryGetValue(field, out var p) ? p : null;
+    internal static async Task<Inspection> Inspect(Target t, bool labels, bool tree)
     {
         var probe = new WindowProbe(t, false);
         try
         {
-            var result = await probe.Exchange(new { probe.Identity, labels });
+            var result = await probe.Exchange(new { probe.Identity, labels, tree }, timeout: tree ? 5000 : 3000);
             Check(!t.Refresh(), "stale_observation", "Window moved during inspection.");
+            foreach (var row in result.GetProperty("fields").EnumerateArray())
+            {
+                var b = row.GetProperty("bounds");
+                probe.centers[row.GetProperty("field").GetInt32()] = new Point(
+                    b.GetProperty("x").GetInt32() + b.GetProperty("width").GetInt32() / 2,
+                    b.GetProperty("y").GetInt32() + b.GetProperty("height").GetInt32() / 2);
+            }
             t.Probe = probe;
-            return result.GetProperty("fields");
+            return new(result.GetProperty("fields"), tree ? result.GetProperty("tree") : null);
         }
         catch { probe.Dispose(); throw; }
     }
@@ -114,7 +130,7 @@ internal sealed class WindowProbe : IDisposable
 
     internal static async Task<(string effect, string route)> Act(Target t, Request request, Action begin, Action? verify = null)
     {
-        var probe = t.Probe ?? throw new Problem("unknown_field", "Inspect this window before using a control.");
+        var probe = t.Probe ?? throw new Problem("unknown_field", "Use the fields and revision from inspect. A single input consumes that inspection. Group known field actions in one sequence.");
         t.Probe = null;
         try
         {
@@ -165,13 +181,21 @@ internal sealed class WindowProbe : IDisposable
                 Console.WriteLine(Wire.Encode(new { ok = true, png = bytes.ToArray() }));
                 return 0;
             }
-            var fields = Controls.Inspect(t, first.GetProperty("labels").GetBoolean());
-            Console.WriteLine(Wire.Encode(new { ok = true, fields }));
             void Commit()
             {
                 Console.WriteLine(Wire.Encode(new { ok = true, prepared = true }));
                 Check(input.ReadLine() == "commit" && !owner.HasExited && !t.Refresh(), "target_changed", "Window changed.");
             }
+            if (first.TryGetProperty("edit", out var edit))
+            {
+                var write = Controls.SetClickedEdit(t, (nint)edit.GetInt64(), first.GetProperty("text").GetString()!, Commit).GetAwaiter().GetResult();
+                Console.WriteLine(Wire.Encode(new { ok = true, write.effect, write.route }));
+                return 0;
+            }
+            bool labels = first.GetProperty("labels").GetBoolean();
+            var fields = Controls.Inspect(t, labels);
+            var tree = first.GetProperty("tree").GetBoolean() ? Controls.Hierarchy(t, labels) : null;
+            Console.WriteLine(Wire.Encode(new { ok = true, fields, tree }));
             while (input.ReadLine() is string line)
             {
                 var req = JsonSerializer.Deserialize<Request>(line, Wire.Json)!;

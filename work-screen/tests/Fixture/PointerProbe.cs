@@ -11,6 +11,26 @@ internal sealed class PointerProbe
 
     internal int Samples { get; private set; }
     internal int Visible { get; private set; }
+    internal static bool AgentVisible(Form form)
+    {
+        var start = form.PointToScreen(new Point(90, 185));
+        if (WindowFromPoint(start) != form.Handle) return false;
+        using var image = new Bitmap(24, 30);
+        using var g = Graphics.FromImage(image);
+        var src = GetDC(0);
+        if (src == 0) return false;
+        var dst = g.GetHdc();
+        try { if (!BitBlt(dst, 0, 0, 24, 30, src, start.X, start.Y, 0x40cc0020)) return false; }
+        finally { g.ReleaseHdc(dst); ReleaseDC(0, src); }
+        int ink = 0;
+        for (int y = 0; y < image.Height; y++)
+        for (int x = 0; x < image.Width; x++)
+        {
+            var c = image.GetPixel(x, y);
+            if (c.R < 8 && Math.Abs(c.G - 153) < 8 && Math.Abs(c.B - 140) < 8) ink++;
+        }
+        return ink > 8;
+    }
     internal bool Read(Form form)
     {
         Point mouse = Cursor.Position;

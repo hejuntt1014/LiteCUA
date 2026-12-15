@@ -73,14 +73,27 @@ internal static partial class Controls
         return name.Equals("Edit", StringComparison.OrdinalIgnoreCase) ||
             name.StartsWith("WindowsForms10.EDIT.", StringComparison.OrdinalIgnoreCase) ? h : 0;
     }
-    internal static async Task<(string effect, string route)> SetValue(Target t, Request req, string text, Action begin)
+    internal static Task<(string effect, string route)> SetClickedEdit(Target t, nint handle, string text, Action begin)
+    {
+        var control = AutomationElement.FromHandle(handle);
+        var state = control.Current;
+        Check(state.ControlType == ControlType.Edit && !state.IsPassword && state.IsEnabled && !state.IsOffscreen &&
+            state.ProcessId == t.Id && PlainEdit(t, control) == handle && t.Current.Client.Contains(Frame(control)),
+            "target_changed", "The clicked edit is unavailable. Inspect the window and use its field ID.");
+        return WriteValue(t, control, handle, text, begin);
+    }
+    internal static Task<(string effect, string route)> SetValue(Target t, Request req, string text, Action begin)
     {
         var control = Resolve(t, req, "edit").Element;
-        var pattern = (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern);
-        Check(!pattern.Current.IsReadOnly && pattern.Current.Value == "", "occupied_field", "Only writable empty controls are accepted");
         // Some MSAA-backed providers activate WinForms when SetValue is invoked.
         // Use the exact native edit control when UIA can prove its identity.
         nint h = req.Options.GetValueOrDefault("via") == "uia" ? 0 : PlainEdit(t, control);
+        return WriteValue(t, control, h, text, begin);
+    }
+    static async Task<(string effect, string route)> WriteValue(Target t, AutomationElement control, nint h, string text, Action begin)
+    {
+        var pattern = (ValuePattern)control.GetCurrentPattern(ValuePattern.Pattern);
+        Check(!pattern.Current.IsReadOnly && pattern.Current.Value == "", "occupied_field", "Only writable empty controls are accepted");
         begin();
         if (h == 0)
         {
@@ -89,7 +102,8 @@ internal static partial class Controls
         }
         else
         {
-            Check(PlainEdit(t, control) == h && pattern.Current.Value == "", "target_changed", "Edit changed before insertion");
+            Check(PlainEdit(t, control) == h && !control.Current.IsPassword && !pattern.Current.IsReadOnly && pattern.Current.Value == "",
+                "target_changed", "Edit changed before insertion");
             Check(SendMessageTimeoutW(h, 0x00c2, 1, text, 0x23, 1200, out _) != 0, "edit_timeout", "Edit insertion was not confirmed");
         }
         for (int delay = 15; pattern.Current.Value != text && delay <= 120; delay *= 2) await Task.Delay(delay);
@@ -141,7 +155,7 @@ internal static partial class Messages
     {
         Check(PostMessageW(hwnd, msg, wp, lp), "message_rejected", "Window rejected the message");
     }
-    internal static async Task<string> Scroll(Target t, Request q, Action begin, Action verify)
+    internal static async Task<string> Scroll(Target t, Request q, Action begin, Action verify, Action<Point, PointerPhase> feedback)
     {
         int steps = q.Number("steps", -10, 10);
         Check(steps != 0, "invalid_steps", "Choose a nonzero signed wheel count");
@@ -155,6 +169,7 @@ internal static partial class Messages
         {
             await Task.Delay(75); verify();
             Check(Recipient(t, p) == h, "target_changed", "Scroll recipient changed");
+            feedback(p, PointerPhase.Scroll);
             Send(h, 0x20a, (Math.Sign(steps) * 120) << 16, screen);
         }
         return "unverified";
@@ -172,7 +187,7 @@ internal static partial class Messages
         }
         return "unverified";
     }
-    internal static async Task<string> Gesture(Target t, IReadOnlyList<Point> points, Action begin, Action verify)
+    internal static async Task<string> Gesture(Target t, IReadOnlyList<Point> points, Action begin, Action verify, Action<Point> position)
     {
         var absolute = points.Select(p => Absolute(t, p)).ToArray();
         var receiver = Recipient(t, absolute[0]);
@@ -189,11 +204,13 @@ internal static partial class Messages
         Send(receiver, 0x201, 1, last);
         try
         {
+            position(absolute[0]);
             for (int i = 1; i < mapped.Length; i++)
             {
                 await Task.Delay(8); verify();
                 Check(Recipient(t, absolute[i]) == receiver, "target_changed", "Pointer target changed");
                 last = mapped[i]; Send(receiver, 0x200, 1, last);
+                position(absolute[i]);
             }
             await Task.Delay(30);
         }

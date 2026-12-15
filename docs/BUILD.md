@@ -11,7 +11,7 @@ dotnet run --project tests/PreviewProbe -c Release -- --geometry-only
 node tests/mcp.mjs --smoke
 ```
 
-The build restores Windows runtime packs and checks the SHA-256 of the device archives. The two display packages come from VirtualDrivers. The independent cursor uses Cua Driver 0.52.0 with the Windows patches from [Hermes Desktop Lite](https://github.com/hejuntt1014/hermes-desktop-lite/tree/fcade1ade040b19dea90e5e8e910df6647d45b54/scripts). The build extracts just the cursor executable and notices from the pinned client archive. [prepare.ps1](../scripts/prepare.ps1) lists the exact sources and checksums. You can pre-populate `cache` with the same three archives. The executable embeds the driver packages and selects one at setup time. The independent cursor executable is extracted on first use under the current user's local application data.
+The build restores Windows runtime packs and verifies both VirtualDrivers display archives. [prepare.ps1](../scripts/prepare.ps1) lists their sources and SHA-256 digests. You can pre-populate `cache` with the two archives. The executable selects the display package at setup time. The control worker renders the agent pointer in a small click-through window.
 
 The build writes `dist/LiteCUA.exe` and `dist/SHA256SUMS.txt`. The touchpad checks use synthetic contacts. The geometry check evaluates the glow without opening any windows.
 
@@ -24,7 +24,11 @@ dotnet build work-screen/tests/Fixture -c Release
 node tests/mcp.mjs
 node tests/mcp.mjs --feedback
 node tests/mcp.mjs --sequence
+node tests/mcp.mjs --targeting
+node tests/mcp.mjs --native-input
+node tests/mcp.mjs --pointer-modes
 node tests/mcp.mjs --sequence --virtual
+node tests/mcp.mjs --sequence --virtual --system-dpi
 node tests/mcp.mjs --virtual
 .\work-screen\tests\run.ps1 -Virtual
 ```
@@ -44,4 +48,4 @@ The [Codex check](../tests/codex.mjs) runs `node tests/codex.mjs ABSOLUTE_TEST_H
 
 Both builds compile the same engine sources. The `LITECUA` build hosts its own stop key, preview and client lifecycle. The embedded build uses the parent application's session binding, preview commands and device protocol. A common per-desktop mutex prevents simultaneous control. Each host uses its own IPC endpoint.
 
-Run `./scripts/build-engine.ps1` to produce `artifacts/work-screen-x64.zip`. Pass `-Output` to select the destination in a Hermes Desktop Lite checkout, under `assets/device/work-screen-x64.zip`. Then run `cargo build --locked --release --bin hermes-desktop-lite` in that checkout. The embedded application uses its existing framework-dependent runtime and Cua package. It does not need a separate LiteCUA installation.
+Run `./scripts/build-engine.ps1` to produce the framework-dependent engine for integration testing. For Hermes Desktop Lite use its own `scripts/pack-work-screen.ps1` to include the gateway adapter before building the Rust client. Lite does not need a separate LiteCUA installation.

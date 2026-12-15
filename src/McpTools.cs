@@ -14,14 +14,14 @@ internal sealed class McpTools(bool padAssist)
     {
         ["status"] = ("Check driver, active display, pause state and managed windows without starting a task.", ""),
         ["windows"] = ("List visible windows across displays, including dialogs. Check owner_window, pid and display. Filter by executable name and request titles only when needed.", "app titles"),
-        ["start"] = ("Start one task. Mode sets the default window placement. Both placements can coexist. Repeating start changes the default and preserves bound windows.", "mode"),
+        ["start"] = ("Start one task. Mode sets the default window placement. Pointer sets in-place behavior. Work-screen actions remain independent. Repeating start preserves bound windows.", "mode pointer"),
         ["use_window"] = ("Bind a PID and HWND and return its image. Use placement=work to move it or placement=here to keep it where it is. A dialog on another screen can be bound separately, without finishing the task.", "pid! window! placement fit"),
         ["capture"] = ("Get a fresh PNG and revision, optionally waiting for an after condition. Choose a window (client pixels) or virtual display (display pixels).", "window display after timeout_ms crop label"),
         ["observe"] = ("Refresh geometry and revision without pixels, for scripts between verified strokes. Capture to check the actual result.", "window display"),
-        ["inspect"] = ("List controls, actions and states. Use image=true for a PNG with the same revision, labels=true for accessible names.", "window! labels image"),
+        ["inspect"] = ("List controls, actions and states. Use image=true for a PNG with the same revision, labels=true for accessible names, tree=true for the UIA hierarchy including static text.", "window! labels image tree"),
         ["read"] = ("Read one inspected text field or visible grid cell. Row and column are zero-based. Limited to 2048 characters.", "window! revision! field! row column"),
         ["act"] = ("Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first.", "action! window display revision! x y via path steps field text key after timeout_ms crop label value entries"),
-        ["act_sequence"] = ("Run known actions in order on one window or work display with one revision. Each item uses act arguments without target or revision. Add after=auto for one final image. Stops on errors or layout changes. Check completed and one-based failed_step before resuming.", "window display revision! actions! after timeout_ms crop label"),
+        ["act_sequence"] = ("Run predictable inputs with one window or display revision. Each item uses act arguments without target or revision. Prefer inspect then fill for forms. Check completed, one-based failed_step and the actual result. Add after=auto for a final image or wait for a named control.", "window display revision! actions! after timeout_ms crop label"),
         ["release"] = ("Restore one window. For human assistance use primary=true with its PID, then wait for the person before re-binding.", "window! primary pid"),
         ["finish"] = ("Return all windows and close the work screen. Call before ending the task, including on failure.", "")
     };
@@ -36,8 +36,8 @@ internal sealed class McpTools(bool padAssist)
         "delay_ms" => new { type = "integer", minimum = 0, maximum = 5000, description = "Optional delay before this step." },
         "x" or "y" or "row" or "column" => new { type = "integer", minimum = 0 },
         "steps" => new { type = "integer", minimum = -10, maximum = 10, description = "Non-zero wheel notches. Negative scrolls down." },
-        "fit" or "titles" or "labels" or "primary" or "image" => new { type = "boolean" },
-        "via" => new { type = "string", @enum = new[] { "pen", "message", "uia", "auto" }, description = "Prefer auto for work-screen gestures. Explicit pen can take over the system pointer. Use UIA with inspected fields." },
+        "fit" or "titles" or "labels" or "primary" or "image" or "tree" => new { type = "boolean" },
+        "via" => new { type = "string", @enum = new[] { "pen", "message", "uia", "auto", "foreground" }, description = "Default auto. Prefer inspected fields. Pen may move the mouse. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically." },
         "action" => new { type = "string", @enum = Request.Inputs.Concat(["select", "cursor"]) },
         "after" => new { type = "string", @enum = new[] { "auto", "stable", "changed", "window_appeared", "window_closed", "element_appeared", "element_enabled" },
             description = "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state." },
@@ -50,9 +50,10 @@ internal sealed class McpTools(bool padAssist)
             required = new[] { "field", "text" } } },
         "display" => new { type = "string", @enum = new[] { "virtual" } },
         "mode" => new { type = "string", @enum = new[] { "work", "window" } },
+        "pointer" => new { type = "string", @enum = new[] { "independent", "shared" }, description = "Default independent. Use shared only on user request. It leaves explicit foreground mouse actions at the endpoint." },
         "placement" => new { type = "string", @enum = new[] { "work", "here" },
             description = "work opens the work display as needed. here leaves the window on its current monitor. Omit to use the session default." },
-        "key" => new { type = "string", description = "Single window key: Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12." },
+        "key" => new { type = "string", description = "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. Explicit foreground also accepts letters, digits and Ctrl/Alt/Shift combinations." },
         "path" => new { type = "string", description = "One SVG stroke relative to the captured window or display, e.g. M 30 85 L 80 95 Q 110 125 150 90" },
         _ => new { type = "string" }
     };
@@ -83,7 +84,7 @@ internal sealed class McpTools(bool padAssist)
             foreach (var p in args.EnumerateObject())
             {
                 Check(keys.Contains(p.Name) || keys.Contains(p.Name + "!"), "invalid_argument", "Unexpected field: " + p.Name);
-                bool flag = p.Name is "titles" or "labels" or "fit" or "primary" or "crop" or "image";
+                bool flag = p.Name is "titles" or "labels" or "fit" or "primary" or "crop" or "image" or "tree";
                 bool number = p.Name is "x" or "y" or "steps" or "pid" or "window" or "field" or "timeout_ms" or "row" or "column";
                 Check(flag ? p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False :
                     p.Name is "entries" or "actions" ? p.Value.ValueKind == JsonValueKind.Array :
@@ -108,10 +109,11 @@ internal sealed class McpTools(bool padAssist)
         return response;
     }
 
-    async Task<JsonObject> Start(bool work)
+    async Task<JsonObject> Start(bool work, string? pointer = null)
     {
         var options = new Dictionary<string, string> { ["owner-pid"] = Environment.ProcessId.ToString() };
         if (work) options["virtual"] = "true";
+        if (pointer != null) options["pointer"] = pointer;
         if (work && padAssist) options["pad-assist"] = "true";
         var reply = await Send("start", options);
         if (reply["ok"]?.GetValue<bool>() == true)
@@ -131,7 +133,7 @@ internal sealed class McpTools(bool padAssist)
         {
             string mode = options.GetValueOrDefault("mode", active && defaultPlacement == "here" ? "window" : "work");
             Check(mode is "work" or "window", "invalid_mode", "Choose work or window.");
-            var reply = await Start(mode == "work");
+            var reply = await Start(mode == "work", options.GetValueOrDefault("pointer"));
             if (active && reply["ok"]?.GetValue<bool>() == true)
                 reply["default_placement"] = defaultPlacement = mode == "work" ? "work" : "here";
             return reply;
@@ -169,9 +171,6 @@ internal sealed class McpTools(bool padAssist)
             Check(name != "sequence" && (new Request(name, options).IsInput || name is "select" or "cursor"),
                 "invalid_action", "Unsupported action.");
             if (options.ContainsKey("after")) options["inline"] = "true";
-            if (options.ContainsKey("via"))
-                Check(name == "type" ? options["via"] is "auto" or "message" or "uia" :
-                    name is "click" or "drag" && options["via"] is "message" or "pen" or "auto", "invalid_method", "Unsupported input route.");
             if (options.ContainsKey("display")) Check(name is not ("invoke" or "cursor"), "invalid_target", "Choose a window.");
         }
         if (name == "release")

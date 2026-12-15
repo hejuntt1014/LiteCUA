@@ -10,7 +10,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.1.0-preview.4</Version>
+    <Version>0.1.0-preview.7</Version>
     <Product>LiteCUA</Product>
     <Description>Windows work screen for desktop agents</Description>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -23,7 +23,7 @@
     <Using Include="System.Windows.Forms" />
     <Using Include="System.Drawing" />
     <Compile Include="../work-screen/*.cs" />
-    <EmbeddedResource Include="../cache/VirtualDisplayDriver-x64.Driver.Only.zip;../cache/Signed-Driver-v24.12.24-x64.zip;../cache/cua-driver.exe;../cache/notices/*;../work-screen/VirtualDrivers-LICENSE.txt;../skills/litecua/SKILL.md;../LICENSE;../THIRD_PARTY_NOTICES.md">
+    <EmbeddedResource Include="../cache/VirtualDisplayDriver-x64.Driver.Only.zip;../cache/Signed-Driver-v24.12.24-x64.zip;../cache/notices/Microsoft.*.txt;../cache/notices/Tabler-LICENSE.txt;../cache/notices/Codicon-*.txt;../work-screen/VirtualDrivers-LICENSE.txt;../skills/litecua/SKILL.md;../LICENSE;../THIRD_PARTY_NOTICES.md">
       <LogicalName>bundle.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

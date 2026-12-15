@@ -18,6 +18,8 @@ Use the local `litecua` MCP server. It controls this Windows login. Keep the use
 
 ## Group known steps
 
+For forms, start with `inspect` (image and labels), then group `fill`, `choose`, `toggle` and `invoke` using its revision. When a button becomes available after validation, use `after: "element_enabled"` with its exact label. A stable image can still show a loading screen.
+
 Prefer `act_sequence` (CLI `sequence`) when the next steps are predictable. Use one window or display, one revision and an `actions` array. Each item is an input from `act` without the target or revision. You can mix actions and repeat any input, including separate drags. Use `after: "auto"` for one final image. Omit it for a compact result when pixels are unnecessary.
 
 ```json
@@ -27,6 +29,9 @@ Prefer `act_sequence` (CLI `sequence`) when the next steps are predictable. Use 
 Use up to 64 steps. Stop at decisions that require new pixels, scrolling to unknown content, or a different window. A sequence checks window identity and geometry but cannot tell if a page changed inside the same control. Review `completed`, `failed_step` (one-based), `failed_step_attempted` and the current result. Never replay the full list after interruption. Keep submission separate from preparing a form.
 
 ## Feedback and forms
+
+- Use `hover` at a visible client point to post movement without a click. `cursor` shows a visual marker only. For static text and hierarchy use `inspect` with `tree: true, labels: true`. Only field IDs are actionable. A truncated tree may omit controls.
+- Default actions stay in the background. Use `via: "foreground"` only for explicit user-approved desktop input on a focused, in-place window. This uses the physical pointer or keyboard. `key` accepts combinations such as `Ctrl+Shift+Z` in that mode. Confirm the focused editor before typing. Never use foreground as an automatic retry.
 
 Use `inspect` with `image: true` (CLI `--output NEW_ABSOLUTE.png`) for pixels and controls sharing one revision. Match labels to bounds when the visible caption differs. For a popup, check `appeared_windows` or `wait.appeared_windows` for its PID, owner and attachment status. Use the returned revision only for the target named in `frame`. Bind the popup separately before inspecting it.
 
@@ -44,5 +49,7 @@ If a command appears to have no effect, its parent becomes disabled or a dialog 
 - Verify the dialog closed and the requested outcome occurred, then recapture the parent. Use `finish` only when the task ends. To return one moved window to its original placement, release it and bind it again with `placement: here`. For a deliberate human handoff use `primary: true`.
 
 ## Local CLI
+
+Use `LiteCUA.exe help request` for a JSON example. Run `LiteCUA.exe request --file task.json` with a UTF-8 file or pipe the object to `LiteCUA.exe request`. Put the session in the JSON object. Flags such as `--labels` and `--titles` work alone. A field action consumes the current inspection. Use a new inspection for the next independent field action.
 
 For scripts or clients without MCP run `LiteCUA.exe help` for JSON grammar. Quote the executable path separately from the arguments. Use the same unique `--session NAME` on every call for a task. Start with `start --virtual`. Use `move --pid PID --window HWND --display virtual` for a work window and `attach --pid PID --window HWND` for an in-place window. Use `capture --display virtual --output ABSOLUTE_NEW_PNG` for the work screen or `capture --window HWND --output ABSOLUTE_NEW_PNG` for one window. Each input needs a fresh matching revision. In a script bind `start` to the long-lived script process via `--owner-pid PID` and run `stop` in a finally block. Do not mix CLI and MCP sessions.

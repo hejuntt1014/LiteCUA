@@ -26,6 +26,11 @@ internal static class Program
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
         try
         {
+            if (args is ["help" or "--help", "request"] or ["request", "--help" or "-h"])
+            {
+                Console.WriteLine(Wire.Encode(new { ok = true, request = Request.RequestHelp() }));
+                return 0;
+            }
 #if LITECUA
             if (Standalone.Handle(args) is int code) return code;
 #endif

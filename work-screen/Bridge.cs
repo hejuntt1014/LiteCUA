@@ -71,7 +71,7 @@ internal static class Bridge
     }
     internal static int Refuse(string code, string detail)
     {
-        // Preserve the Cua CLI's logical error envelope for unmodified gateways.
+        // Preserve the CLI error envelope for unmodified gateways.
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             isError = true,

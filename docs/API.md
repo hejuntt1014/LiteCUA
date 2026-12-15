@@ -39,11 +39,11 @@ Use one active workspace per interactive desktop. A second controller receives `
 | --- | --- |
 | `status` | Read the current session, capabilities and display state. |
 | `windows` | Filter by optional `app` (executable name). Check `display`, `enabled` and `owner_window` when matching a dialog. Set `titles: true` only when needed. |
-| `start` | Defaults to `mode: "work"`. Use `mode: "window"` to start in place. Repeating start changes the default for future bindings. |
+| `start` | Defaults to `mode: "work"`. Use `mode: "window"` to start in place. Optional `pointer` is `"independent"` (default) or `"shared"` for in-place windows. Repeating start preserves bindings. |
 | `use_window` | Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
 | `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline PNG. |
 | `observe` | Fresh geometry and a revision for `window` or `display: "virtual"` without pixels. Use in a verified batch and recapture to check results. |
-| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and a PNG sharing one revision. |
+| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and a PNG sharing one revision. `tree: true` (CLI `--tree`) adds the control hierarchy including static labels. Check `tree.truncated` at the 512-node or 40-level limit. Use the linked field ID for input. |
 | `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `act_sequence` | One target and `revision`, 1–64 input objects in `actions`, optional final feedback. |
@@ -59,7 +59,8 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `right_click`, `double_click` | Window or work display and `x, y`. Posted to the visible control. |
 | `scroll` | `x, y, steps` and a window or display. ±1 to ±10 notches. Negative scrolls down. |
 | `drag` | Window or work display and `path` with one SVG subpath, commands M/L/H/V/Q/C/Z and lowercase equivalents. Omit `via` for automatic routing. |
-| `cursor` | `window, x, y` moves an independent visual pointer. |
+| `cursor` | `window, x, y` places a click-through visual pointer in independent mode. It fades when idle and disappears on pause, release or a layout change. |
+| `hover` | `x, y` posts a movement to the visible control. Some applications show hover content only for a physical pointer. |
 | `key` | `window, key`. Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. No global keyboard shortcuts. |
 | `type` | `window, field, text` for one empty, writable field, up to 1024 characters on one line. Optional `via: "uia"`. Explicit `via: "message"` posts characters to the target without a field. |
 | `invoke` | `window, field` for an inspected button. |
@@ -68,9 +69,15 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `range`, `scroll_to` | `field` and a numeric string in `value`. Use the reported range or a vertical percentage from 0 to 100. |
 | `fill` | `entries` contains one to eight distinct `{"field":1,"text":"Ada"}` items from a single inspection. Requires empty, writable fields. |
 
+### Explicit foreground input
+
+For in-place windows, `start --pointer independent` returns the Windows pointer after foreground clicks, scrolls and drags when it still belongs to the gesture. Hover returns after a short dwell. Moving the mouse takes priority. `start --pointer shared` leaves the mouse at the endpoint. The `pointer_recovery` field reports the outcome. Background controls never move the Windows mouse to imitate a click. The work display keeps independent feedback in the preview.
+
+With `via: "foreground"`, a focused in-place window accepts system input for `hover`, `click`, `double_click`, `right_click`, `scroll`, `drag`, `type` and `key`. These actions can move the physical mouse or type into the active editor. Use them only when foreground control is intended. Key combinations use Ctrl, Shift or Alt plus a letter, digit, navigation key or F1–F12. The engine checks the target and focus before dispatch. An interrupted input may have partial effects. There is no automatic escalation or window activation.
+
 ### Run a sequence
 
-Call `act_sequence` over MCP, or pass this UTF-8 JSON to `LiteCUA.exe request` with a `"command":"sequence"` and your session label added. You can also pass the array to `sequence --actions`.
+Call `act_sequence` over MCP. For the CLI, add `"command":"sequence"` and the active `"session"` to the object. Pipe it to `LiteCUA.exe request` or save it as a local UTF-8 file and use `LiteCUA.exe request --file task.json` or `LiteCUA.exe request task.json`. Use `LiteCUA.exe help request` for an example.
 
 ```json
 {"window":123456,"revision":"FROM_CAPTURE","actions":[
@@ -83,6 +90,8 @@ Call `act_sequence` over MCP, or pass this UTF-8 JSON to `LiteCUA.exe request` w
 Each step takes the arguments of an input action. Set the target, revision and feedback once. A step can include `delay_ms` from 0 to 5000 before execution. Window fields refer to the original inspection. On the display, text and keys still require a valid clicked recipient. Each drag presses and releases independently. The request must fit in 128 KiB including JSON framing.
 
 Check `completed` and each step's `effect`. A posted event remains unverified. A changed window stack, stale layout, rejected action or unknown effect stops further input. `failed_step` starts at 1 and `failed_step_attempted` flags a potentially delivered step. Inspect the result before sending only the remaining actions. No previous action is rolled back. Use separate calls for decisions that depend on changing content inside an otherwise unchanged window.
+
+For forms, prefer `inspect` and `fill`. A window sequence can also target an empty native Windows edit with a click immediately followed by `type` without a field. LiteCUA rechecks the clicked control, inserts the text and reads it back. An occupied field stops the sequence. Custom editors may require a different route. Check the actual recipient and contents after unverified input.
 
 When a window change interrupts a sequence, `appeared_windows` describes the new windows at interruption. If you requested feedback, prefer `wait.appeared_windows` for the latest IDs, PIDs, owners and attachment status at the end of the wait. The revision in a returned frame still refers to its original target. Use `use_window` (CLI `attach` or `move`) for a new dialog. Request titles separately with `windows` if needed.
 

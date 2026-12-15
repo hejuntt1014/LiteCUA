@@ -86,8 +86,21 @@ try {
     Check-Error invalid_output capture --window $h --output $png
     $obs=Run-Tool observe --window $h
     $cursorResult=Run-Tool cursor --window $h --revision $obs.revision --x 90 --y 185
-    Assert-Condition ($cursorResult.screen_x -eq ($obs.target.client.x+90)) 'independent Cua pointer'
+    Assert-Condition ($cursorResult.screen_x -eq ($obs.target.client.x+90)) 'independent visual pointer'
+    function Read-AgentMarker {
+        $answer=Join-Path $work.FullName 'agent-result'
+        if (Test-Path -LiteralPath $answer) { Remove-Item -LiteralPath $answer }
+        Set-Content -LiteralPath (Join-Path $work.FullName 'agent-sample') -Value 'sample'
+        for ($i=0;$i -lt 30;$i++) {
+            Start-Sleep -Milliseconds 40
+            if (Test-Path -LiteralPath $answer) {return [bool]::Parse([IO.File]::ReadAllText($answer))}
+        }
+        throw 'No agent pointer sample'
+    }
+    Assert-Condition (Read-AgentMarker) 'agent arrow is painted and passes hit testing through'
     $null=Run-Tool scroll --window $h --revision $obs.revision --x 107 --y 189 --steps -2
+    Start-Sleep -Milliseconds 1300
+    Assert-Condition (!(Read-AgentMarker)) 'agent arrow fades away when idle'
     $state=Read-Fixture
     Assert-Condition ($state.wheel -eq -2 -and $state.lastX -eq ($obs.target.client.x+107) -and $state.lastY -eq ($obs.target.client.y+189)) 'physical wheel coordinates'
     Check-Error stale_observation scroll --window $h --revision $obs.revision --x 107 --y 189 --steps -2

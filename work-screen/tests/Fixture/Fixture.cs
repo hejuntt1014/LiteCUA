@@ -49,6 +49,11 @@ internal sealed class Fixture : Form
         Activated += (_, _) => { activations++; dirty = true; };
         Deactivate += (_, _) => { deactivations++; dirty = true; };
         Controls.Add(edit); Controls.Add(button);
+        if (Environment.GetCommandLineArgs().Contains("--tree"))
+        {
+            Controls.Add(new Label { Text = "Static sample", Bounds = new Rectangle(20, 65, 290, 36) });
+            Shown += (_, _) => edit.Focus();
+        }
         if (Environment.GetCommandLineArgs().Contains("--feedback"))
         {
             Controls.Add(new CheckBox { AccessibleName = "Options", Text = "Options", Bounds = new Rectangle(24, 128, 136, 28) });
@@ -66,9 +71,29 @@ internal sealed class Fixture : Form
         LocationChanged += (_, _) => dirty = true;
         Resize += (_, _) => { LayoutControls(); dirty = true; };
         var timeout = DateTime.UtcNow.AddMinutes(15);
+        bool testMouse = Environment.GetCommandLineArgs().Contains("--test-mouse");
+        Point origin = testMouse ? Cursor.Position : default;
+        var endpoint = new Point(260, 206);
+        var takeover = new Point(315, 225);
+        bool displaced = false;
         timer.Tick += (_, _) =>
         {
-            if (File.Exists(Path.Combine(folder, "close")) || DateTime.UtcNow > timeout) { Close(); return; }
+            if (File.Exists(Path.Combine(folder, "close")) || DateTime.UtcNow > timeout)
+            {
+                if (testMouse && (Cursor.Position == PointToScreen(takeover) || Cursor.Position == PointToScreen(endpoint)))
+                    Cursor.Position = origin;
+                Close(); return;
+            }
+            if (testMouse)
+            {
+                if (!displaced && File.Exists(Path.Combine(folder, "intervene")) &&
+                    downs > ups && ClientRectangle.Contains(PointToClient(Cursor.Position)))
+                {
+                    displaced = true;
+                    Cursor.Position = PointToScreen(takeover);
+                }
+                dirty = true;
+            }
             var freeze = Path.Combine(folder, "freeze");
             if (File.Exists(freeze))
             {
@@ -89,6 +114,11 @@ internal sealed class Fixture : Form
             var move = Path.Combine(folder, "shift");
             if (File.Exists(move)) { File.Delete(move); Left -= 12; dirty = true; }
             if (!Visible) ShowWindow(Handle, 4);
+            if (File.Exists(Path.Combine(folder, "agent-sample")))
+            {
+                File.Delete(Path.Combine(folder, "agent-sample"));
+                File.WriteAllText(Path.Combine(folder, "agent-result"), PointerProbe.AgentVisible(this).ToString());
+            }
             if (primary && File.Exists(Path.Combine(folder, "sample-pointer")) && pointer.Read(this)) dirty = true;
             if (!dirty) return;
             dirty = false;
@@ -102,6 +132,9 @@ internal sealed class Fixture : Form
                 width = Width,
                 height = Height,
                 placement = WindowState.ToString(),
+                atOrigin = testMouse && Cursor.Position == origin,
+                atEndpoint = testMouse && Cursor.Position == PointToScreen(endpoint),
+                atTakeover = testMouse && Cursor.Position == PointToScreen(takeover),
                 edit = edit.Text,
                 posted = posted.ToString(),
                 penDown, penUp, penMoves, activations, deactivations,

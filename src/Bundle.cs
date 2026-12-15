@@ -6,7 +6,7 @@ namespace LiteControl;
 
 internal static class Bundle
 {
-    internal const string Version = "0.1.0-preview.4";
+    internal const string Version = "0.1.0-preview.7";
     internal static bool English => !System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
     internal static string Local => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LiteCUA");
     internal static string Exe => Environment.ProcessPath ?? throw new InvalidOperationException("Missing application path");
@@ -33,19 +33,6 @@ internal static class Bundle
             File.Move(temporary, path, true);
         }
         finally { File.Delete(temporary); }
-    }
-
-    internal static string CursorDriver()
-    {
-        const string expected = "E074E9B52BA76C71FC9CF77FFBF6D304AA2C04DAE57FE78D845B6F8B62FD6E4C";
-        var path = Path.Combine(Local, "runtime", expected, "cua-driver.exe");
-        if (!File.Exists(path) || Hash(path) != expected)
-        {
-            var image = Read("cua-driver.exe");
-            if (Convert.ToHexString(SHA256.HashData(image)) != expected) throw new InvalidDataException("Cursor package checksum failed.");
-            Write(path, image);
-        }
-        return path;
     }
 
     internal static string Hash(string path)

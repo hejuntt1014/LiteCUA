@@ -52,7 +52,7 @@ internal sealed class WorkHud : IDisposable
         banner.Sync(engine.Paused, source != null, show && viewer?.WindowState != FormWindowState.Minimized);
         if (show)
         {
-            viewer ??= new PreviewWindow(Command);
+            viewer ??= new PreviewWindow(Command, () => engine.PreviewPointer);
             viewer.ShowWork(source!.Bounds.Size, engine.Applications, engine.Paused);
         }
         else if (viewer?.Visible == true) viewer.Conceal();
@@ -68,11 +68,10 @@ internal sealed class WorkHud : IDisposable
         if (!Valid() || (long)area.Width * area.Height > 16000000) { viewer.NoFrame(); return; }
         try
         {
-            var pointer = engine.WorkHotspot;
-            viewer.ReadFrame(area, pointer);
+            viewer.ReadFrame(area);
             if (!Valid()) { viewer.NoFrame(); return; }
             steady = viewer.PublishFrame() ? 0 : Math.Min(12, steady + 1);
-            video.Interval = pointer != null ? 55 : steady switch { >= 12 => 500, >= 6 => 250, _ => 100 };
+            video.Interval = viewer.PointerLive ? 55 : steady switch { >= 12 => 500, >= 6 => 250, _ => 100 };
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or ArgumentException or ExternalException)
         {

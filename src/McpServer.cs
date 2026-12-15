@@ -94,7 +94,7 @@ internal sealed class McpServer(bool padAssist)
                 protocolVersion = Versions.Contains(version.ToString()) ? version.ToString() : Versions[0],
                 capabilities = new { tools = new { listChanged = false } },
                 serverInfo = new { name = "litecua", version = Bundle.Version },
-                instructions = "Start once. use_window can mix placement=work and placement=here. Use act_sequence for predictable steps with one revision and after=auto for one final PNG. Use act when the next step depends on the result. On interruption check completed and failed_step before resuming. Bind dialogs separately after checking their owner. Finish at task end. Never restart automatically after a user stop."
+                instructions = "Start once. use_window supports placement=work or here. For forms prefer inspect(image=true, labels=true) then act_sequence using fill, choose, toggle and invoke with those field IDs. For async changes wait for element_enabled with the exact label. after=auto only checks pixel stability. Verify results, especially unverified input. On interruption check completed and failed_step. Check dialog owners before binding. Finish at task end. Never restart automatically after a user stop."
             } });
             return;
         }

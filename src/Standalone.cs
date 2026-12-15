@@ -53,13 +53,13 @@ internal static class Standalone
             return Print(new
             {
                 ok = true, name = "LiteCUA", version = Bundle.Version, engine = Request.Version,
-                usage = "LiteCUA COMMAND [--session NAME] [--option VALUE] | LiteCUA request < request.json",
+                usage = "LiteCUA COMMAND [--session NAME] [--option VALUE] | LiteCUA request --file task.json | LiteCUA help request",
                 setup = new[] { "setup [--lang en|zh]", "doctor", "clients", "install CLIENT|detected|all [--dry-run]", "update CLIENT|all [--dry-run]",
                     "uninstall CLIENT|all [--dry-run]", "skill", "licenses", "mcp [--pad-assist]", "pad-info" },
                 clients = Integration.Names,
                 display = new[] { "diagnose", "driver-install", "driver-restart", "driver-repair", "driver-uninstall" },
                 workspace = Request.Help(),
-                lifecycle = "start --virtual [--pad-assist] [--owner-pid PID] or start for window-only mode. Stop with stop or Esc. MCP binds automatically."
+                lifecycle = "start --virtual [--pad-assist] [--owner-pid PID] or start --pointer independent|shared for in-place windows. Stop with stop or Esc. MCP binds automatically."
             });
         if (args[0] == "--window-probe" || args[0].StartsWith("driver-")) return null;
         var q = Request.Parse(args);
