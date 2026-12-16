@@ -1,53 +1,40 @@
-<p align="center"><img src="assets/litecua.png" width="76" alt=""></p>
-<h1 align="center">LiteCUA</h1>
-<p align="center">Windows desktop automation for MCP clients, command-line tools and Agent Skills</p>
+![LiteCUA · Windows computer use for AI agents](assets/litecua-banner.svg)
+
 <p align="center">
-  <a href="https://github.com/hejuntt1014/LiteCUA/releases">Download for Windows x64</a> ·
-  <a href="docs/agent-setup.md">For AI agents</a> ·
+  <a href="README.md">中文</a> ·
+  <a href="https://github.com/hejuntt1014/LiteCUA/releases">Download</a> ·
+  <a href="docs/agent-setup.md">Agent setup</a> ·
   <a href="docs/API.md">API</a> ·
-  <a href="README.md">简体中文</a>
+  <a href="skills/litecua/SKILL.md">Skill</a>
 </p>
 
-LiteCUA lets Codex, Claude Code, OpenCode and DeepSeek Harness work with Windows apps you already have open. For example, an agent can compare a spreadsheet with orders in a signed-in browser on a virtual monitor while you keep working on your main screen. Windows return to their original positions when the task ends.
+**Give your agent a second screen. Keep your main screen for yourself.** LiteCUA moves the Windows apps you already have open to a virtual monitor. Keep writing on your main display, watch the agent in a live preview and take your windows back when you're ready.
 
-Runs on Windows 10 and 11 x64. The standalone executable uses your client's model. No separate gateway or API key is required.
+![A trip itinerary appears on the main screen while LiteCUA draws mountains, trees and a tent in Windows Paint on the work screen](assets/work-screen.gif)
 
-## Installation
+*Synchronized recording, sped up. A script types in a notebook on the left while LiteCUA follows scripted drawing commands in Windows Paint on the right.*
 
-**Windows app** — Download `LiteCUA.exe` from [Releases](https://github.com/hejuntt1014/LiteCUA/releases), open it and choose **Connect** next to your client. Select **Install driver** to use a virtual monitor. LiteCUA can reuse an existing compatible driver.
+Runs on **Windows 10 and 11 x64**. A single `LiteCUA.exe` connects to Codex, Claude Code, OpenCode and DeepSeek Harness. LiteCUA uses the model in your client. No separate gateway or API key is required.
 
-**PowerShell** — Install for Codex in your Windows user account. Replace `codex` with `claude`, `opencode` or `dsh` for another client, or use `detected` for all detected clients.
+## Choose which windows to share
 
-```powershell
-$url = 'https://raw.githubusercontent.com/hejuntt1014/LiteCUA/main/install.ps1'
-Invoke-WebRequest $url -OutFile .\install.ps1 -UseBasicParsing
-.\install.ps1 -Client codex
-```
+- **Keep your session.** Move a signed-in browser and an open spreadsheet to the work screen to reconcile orders. You can also leave selected windows in place.
+- **Take back one window.** If a site needs your sign-in or approval, ask the agent to return just that window. The others can stay on the work screen.
+- **Stay in control.** Drag, resize or minimize the preview. Press **Esc** or click **Stop** to end control, restore the windows and release the virtual monitor.
 
-The [installer](install.ps1) downloads and verifies the newest Windows release, including previews. Add `-DryRun` to inspect the changes or `-InstallDriver` to set up the virtual monitor. Driver installation requires administrator privileges and can briefly interrupt the display.
+![Main desktop with a sample notebook, the live Paint preview in the upper right and the LiteCUA stop control at the top](assets/live-preview.png)
 
-<details>
-<summary><strong>Setup window</strong></summary>
+*The main desktop during the recording. The notebook is a demo app. The floating window in the upper right is LiteCUA’s live preview.*
 
-<p align="center"><img src="assets/setup.en.png" width="570" alt="Setup window"></p>
+## Quick start
 
-The app follows the Windows display language. Use `.\LiteCUA.exe setup --lang en` or `.\LiteCUA.exe setup --lang zh` to override it for one launch.
+1. Download `LiteCUA.exe` from [Releases](https://github.com/hejuntt1014/LiteCUA/releases), check its hash against the matching `SHA256SUMS.txt` and open it.
+2. Click **Connect** next to your client. For a virtual monitor, click **Install driver**. LiteCUA can reuse a compatible driver. The first installation requires administrator privileges.
+3. Restart the client. Start a chat with a model that supports images and tool calls. Open a blank canvas in Paint and try this prompt.
 
-</details>
+> Use LiteCUA to move Paint to the work screen. Draw a blue mountain with a snowcap, two pine trees and an orange tent. Check the result with a screenshot and return Paint to my main display. Leave the canvas open and unsaved.
 
-<details>
-<summary><strong>Install from a local executable</strong></summary>
-
-```powershell
-.\LiteCUA.exe clients
-.\LiteCUA.exe install detected --dry-run
-.\LiteCUA.exe install codex
-.\LiteCUA.exe doctor
-```
-
-`clients` lists the configuration and skill paths for each client. You can use windows in place without installing the display driver.
-
-</details>
+The [downloadable preview](https://github.com/hejuntt1014/LiteCUA/blob/v0.1.0-preview.1/README.en.md) is unsigned. The default build uses VirtualDrivers. The demo was recorded on Windows 11 with a [source build](docs/BUILD.md#litedisplay-lab-build) and the [LiteDisplay](https://github.com/hejuntt1014/LiteDisplay) test driver.
 
 <details>
 <summary><strong>GitHub CLI</strong></summary>
@@ -65,9 +52,22 @@ Compare the hashes, then run `.\LiteCUA.exe install codex`.
 </details>
 
 <details>
+<summary><strong>Install with PowerShell</strong></summary>
+
+```powershell
+$url = 'https://raw.githubusercontent.com/hejuntt1014/LiteCUA/main/install.ps1'
+Invoke-WebRequest $url -OutFile .\install.ps1 -UseBasicParsing
+.\install.ps1 -Client codex
+```
+
+The [installer](install.ps1) downloads and verifies the newest release, including previews. Replace `codex` with `claude`, `opencode`, `dsh` or `detected`. Use `-DryRun` to preview configuration paths or `-InstallDriver` to install the display driver.
+
+</details>
+
+<details>
 <summary><strong>Configure another MCP client</strong></summary>
 
-Use a local stdio connection and the absolute path to your copy of LiteCUA.
+Use a local stdio connection. Replace the path with the absolute path to your executable.
 
 ```json
 {
@@ -84,34 +84,44 @@ Clients with Agent Skills support can also load [SKILL.md](skills/litecua/SKILL.
 
 </details>
 
-## First task
+<details>
+<summary><strong>Connect from a local executable</strong></summary>
 
-Restart the client. Open a new chat with a model that supports images and tools. Start Windows Paint with a blank canvas and try this request.
-
-> Use LiteCUA to move Paint to the work screen and draw a circle. Check it with a screenshot and bring the window back. Leave the canvas open and unsaved.
-
-Drag, resize or minimize the preview in the upper right. If you need to sign in, the agent can return just that window. Press **Esc** or click **Stop** to end control.
-
-Use [`act_sequence`](docs/API.md#run-a-sequence) for predictable steps and [return one screenshot](docs/API.md#return-an-image-with-an-action) at the end. When the next step depends on the result, wait for a specific window or control. Use `inspect` to match controls to their positions in the same image.
-
-## For AI agents
-
-Paste this request into your client.
-
-```text
-Read https://github.com/hejuntt1014/LiteCUA/blob/main/docs/agent-setup.md
-Install LiteCUA for this client on my Windows PC. Verify the MCP connection and the skill file.
+```powershell
+.\LiteCUA.exe clients
+.\LiteCUA.exe install detected --dry-run
+.\LiteCUA.exe install codex
+.\LiteCUA.exe doctor
 ```
+
+`clients` lists each client’s configuration and skill paths. Using windows in place requires no virtual display driver.
+
+</details>
+
+## Developer interfaces
+
+These interfaces describe the `main` branch. Use the local MCP server or the CLI.
+
+| Task | LiteCUA interface |
+| --- | --- |
+| Select a window | Find an app with `windows`. Use `use_window` to move it or leave it in place. Both placements work in the same task. |
+| Inspect the UI | Get an image, a control tree and field IDs together with `inspect`. Use `read` for a field or a visible spreadsheet cell. |
+| Act | Use `act` to click, scroll, drag along a path or fill a form. Group predictable steps in one [`act_sequence`](docs/API.md#run-a-sequence). |
+| Check the result | Pass the latest `revision` with the next action. Observe again if the layout changes. [Wait for a control or a stable image](docs/API.md#return-an-image-with-an-action) before capturing the result. |
+| Hand back control | Return one window with `release` or end the task and return all windows with `finish`. |
+
+[CLI example](docs/API.md#cli) · [MCP tools](docs/API.md#mcp-tools) · [Precision touchpads](docs/API.md#precision-touchpads) · [Build from source](docs/BUILD.md) · [Hermes Desktop Lite](https://github.com/hejuntt1014/hermes-desktop-lite)
+
+## Privacy and desktop access
+
+- In-place control defaults to independent pointer mode. LiteCUA tries to restore the pointer after a foreground gesture. Moving the mouse yourself takes priority.
+
+- Both displays share one Windows session, focus and clipboard. Apps can activate themselves. Explicit foreground and pen input can move the system pointer.
+- The preview stays local. Your client may send requested screenshots, window titles and control text to the model provider. Full-screen captures can include other windows.
+- Each unlocked interactive desktop supports one active task. Elevated windows, protected content and some remote desktop environments may be unavailable.
 
 ## Update and remove
 
-Run `.\LiteCUA.exe update all` from a newer download to update connected clients. Run `.\LiteCUA.exe uninstall codex` to remove one connection. Shared skills stay until the last client disconnects. You can remove the display driver separately in setup.
+Run `.\LiteCUA.exe update all` from a newer download to update connected clients. Run `.\LiteCUA.exe uninstall codex` to disconnect one client. Shared skills remain until the last client disconnects. Before removing the display driver in setup, check whether other applications still use it.
 
-## Desktop access
-
-- During work-screen touch input, LiteCUA can compensate for missed movement, clicks, physical drags and vertical scrolling on compatible [precision touchpads](docs/API.md#precision-touchpads).
-- Both monitors share one Windows sign-in, keyboard focus and clipboard. Apps can activate themselves or ignore background input.
-- The preview stays local. Your client may send requested images, window titles and control text to the model provider. A work-screen image may include other windows.
-- One task controls each unlocked interactive desktop. Some elevated windows, protected content and remote desktop setups are unsupported.
-
-[API reference](docs/API.md) · [Build from source](docs/BUILD.md) · [Hermes Desktop Lite](https://github.com/hejuntt1014/hermes-desktop-lite) · [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

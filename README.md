@@ -1,53 +1,40 @@
-<p align="center"><img src="assets/litecua.png" width="76" alt=""></p>
-<h1 align="center">LiteCUA</h1>
-<p align="center">Windows 桌面自动化工具，支持 MCP、命令行和 Agent Skills</p>
+![LiteCUA · 给 AI 一块工作屏，主屏留给你](assets/litecua-banner.svg)
+
 <p align="center">
-  <a href="https://github.com/hejuntt1014/LiteCUA/releases">下载 Windows x64 版</a> ·
-  <a href="docs/agent-setup.md">让智能体安装</a> ·
-  <a href="docs/API.md">API</a> ·
-  <a href="README.en.md">English</a>
+  <a href="README.en.md">English</a> &nbsp;·&nbsp;
+  <a href="https://github.com/hejuntt1014/LiteCUA/releases">下载</a> &nbsp;·&nbsp;
+  <a href="docs/agent-setup.md">接入指南</a> &nbsp;·&nbsp;
+  <a href="docs/API.md">API</a> &nbsp;·&nbsp;
+  <a href="skills/litecua/SKILL.md">Skill</a>
 </p>
 
-LiteCUA 让 Codex、Claude Code、OpenCode 和 DeepSeek Harness 操作已经打开的 Windows 应用。你可以把浏览器和表格交给智能体，在虚拟副屏上核对订单，同时在主屏继续工作。应用保留原来的登录状态，任务结束后窗口回到原位。
+**给 AI 一块工作屏，主屏留给你。** LiteCUA 让智能体在 Windows 虚拟副屏上操作你已经打开的应用。你可以继续在主屏写文档，随时查看进度，任务结束后取回窗口。
 
-支持 Windows 10 和 11 x64。单文件运行，使用现有客户端的模型，无需另配网关或 API 密钥。
+![左侧主屏正在输入徒步行程，右侧 LiteCUA 在 Windows 画图里画雪山、树林和帐篷](assets/work-screen.gif)
 
-## 安装
+*双屏同步实录，加速播放。左侧在主屏输入行程，右侧由 LiteCUA 操作 Windows 画图。两边均由脚本驱动。*
 
-**图形界面**　从 [Releases](https://github.com/hejuntt1014/LiteCUA/releases) 下载 `LiteCUA.exe`，双击打开。在需要使用的客户端旁点击 **接入**。要使用虚拟副屏，再点击 **安装驱动**。已有兼容驱动时可直接复用。
+支持 **Windows 10 / 11 x64**。单个 `LiteCUA.exe` 即可接入 Codex、Claude Code、OpenCode 和 DeepSeek Harness。使用客户端已有的模型，无需另配网关或 API 密钥。
 
-**PowerShell** 　以下命令在 Windows 本机为当前用户接入 Codex。可将 `codex` 换成 `claude`、`opencode`、`dsh`，或用 `detected` 接入已检测到的客户端。
+## 你决定把哪些窗口交给 AI
 
-```powershell
-$url = 'https://raw.githubusercontent.com/hejuntt1014/LiteCUA/main/install.ps1'
-Invoke-WebRequest $url -OutFile .\install.ps1 -UseBasicParsing
-.\install.ps1 -Client codex
-```
+- **保留登录状态。** 把已有的浏览器和表格移到工作屏，让 AI 对照两边的订单。也可以让指定窗口留在原位。
+- **随时接手单个窗口。** 遇到登录或确认步骤，先把相关窗口交回主屏。其他窗口留在工作屏，处理完再继续。
+- **看进度，随时停。** 主屏上的实时预览可以拖动、缩放和最小化。按 **Esc** 或点击顶部的「停止」结束控制，归还窗口并释放工作屏。
 
-[安装脚本](install.ps1) 下载并验证最新发布的 Windows 程序，包括预览版。加 `-DryRun` 可预览配置路径，加 `-InstallDriver` 可同时安装工作屏驱动。安装驱动需要管理员权限，屏幕可能短暂闪烁。
+![主屏实录截图。左侧为行程笔记，右上角的 LiteCUA 悬浮窗实时显示画图进度，顶部是停止按钮](assets/live-preview.png)
 
-<details>
-<summary><strong>查看安装界面</strong></summary>
+*主屏实录截图。左侧是演示笔记，右上角是 LiteCUA 的工作屏预览窗。*
 
-<p align="center"><img src="assets/setup.png" width="570" alt="查看安装界面"></p>
+## 快速开始
 
-界面跟随 Windows 显示语言。运行 `.\LiteCUA.exe setup --lang en` 或 `.\LiteCUA.exe setup --lang zh` 可临时指定语言。
+1. 从 [Releases](https://github.com/hejuntt1014/LiteCUA/releases) 下载 `LiteCUA.exe`，核对同一版本的 `SHA256SUMS.txt`，双击运行。
+2. 在常用客户端旁点击「接入」。需要虚拟工作屏时，再点击「安装驱动」。兼容驱动可以复用，首次安装需要管理员权限。
+3. 重启客户端，新建会话，选择支持图片和工具调用的模型。打开一张空白画布，试试下面的指令。
 
-</details>
+> 用 LiteCUA 把我打开的画图移到工作屏。画一座蓝色雪山、两棵松树和一顶橙色帐篷。截图检查成品，再把窗口还给我。不要保存或关闭画图。
 
-<details>
-<summary><strong>已下载 exe，直接用命令行接入</strong></summary>
-
-```powershell
-.\LiteCUA.exe clients
-.\LiteCUA.exe install detected --dry-run
-.\LiteCUA.exe install codex
-.\LiteCUA.exe doctor
-```
-
-`clients` 列出客户端状态、MCP 配置文件和技能路径。只在原位置操作窗口时可跳过驱动安装。
-
-</details>
+[下载版](https://github.com/hejuntt1014/LiteCUA/blob/v0.1.0-preview.1/README.md)为未签名的预览版。默认构建使用 VirtualDrivers。本文演示录制于 Windows 11，使用[源码构建](docs/BUILD.md#litedisplay-lab-build)和 [LiteDisplay](https://github.com/hejuntt1014/LiteDisplay) 测试驱动。
 
 <details>
 <summary><strong>GitHub CLI</strong></summary>
@@ -65,9 +52,22 @@ Get-Content .\SHA256SUMS.txt
 </details>
 
 <details>
-<summary><strong>手动接入其他 MCP 客户端</strong></summary>
+<summary><strong>用 PowerShell 安装</strong></summary>
 
-使用本机 stdio 连接。把示例路径改成实际保留的 exe 路径。
+```powershell
+$url = 'https://raw.githubusercontent.com/hejuntt1014/LiteCUA/main/install.ps1'
+Invoke-WebRequest $url -OutFile .\install.ps1 -UseBasicParsing
+.\install.ps1 -Client codex
+```
+
+[安装脚本](install.ps1) 下载并校验最新发布的版本，包括预览版。将 `codex` 换成 `claude`、`opencode`、`dsh` 或 `detected`。加 `-DryRun` 预览配置路径，加 `-InstallDriver` 安装工作屏驱动。
+
+</details>
+
+<details>
+<summary><strong>手动配置其他 MCP 客户端</strong></summary>
+
+使用本地 stdio 连接。把路径改为本机保留的程序路径。
 
 ```json
 {
@@ -80,38 +80,48 @@ Get-Content .\SHA256SUMS.txt
 }
 ```
 
-支持 Agent Skills 的客户端还可加载 [SKILL.md](skills/litecua/SKILL.md)。
+支持 Agent Skills 的客户端还可以加载 [SKILL.md](skills/litecua/SKILL.md)。
 
 </details>
 
-## 第一次使用
+<details>
+<summary><strong>已下载 LiteCUA.exe，直接用命令行接入</strong></summary>
 
-重启客户端，新建会话，选择支持看图和工具调用的模型。打开一张空白画布，试试这条指令。
-
-> 用 LiteCUA 把我打开的画图移到工作屏，画一个圆。截图确认画好了，把窗口还给我。不要保存或关闭画图。
-
-右上角的预览窗可以拖动、缩放或最小化。需要登录时，智能体可以只交回相关窗口。按 **Esc** 或点击顶部的 **停止** 结束控制。
-
-连续操作可以用 [`act_sequence`](docs/API.md#run-a-sequence) 一次完成，最后[返回一张截图](docs/API.md#return-an-image-with-an-action)。如果下一步取决于页面内容，可以等指定窗口或控件出现后再继续。`inspect` 能同时返回控件和截图，方便核对位置。
-
-## 让智能体安装
-
-把这段话发给客户端。
-
-```text
-阅读 https://github.com/hejuntt1014/LiteCUA/blob/main/docs/agent-setup.md
-在这台 Windows 电脑上为当前客户端安装 LiteCUA，检查 MCP 连接和技能文件。
+```powershell
+.\LiteCUA.exe clients
+.\LiteCUA.exe install detected --dry-run
+.\LiteCUA.exe install codex
+.\LiteCUA.exe doctor
 ```
+
+`clients` 列出客户端的配置和技能路径。仅在原位操作窗口时无需安装虚拟显示驱动。
+
+</details>
+
+## 开发者接口
+
+以下接口对应 `main` 分支。可通过本地 MCP 服务或 CLI 调用。
+
+| 任务 | LiteCUA 接口 |
+| --- | --- |
+| 选择窗口 | 用 `windows` 定位应用，`use_window` 指定原位或工作屏。同一任务可以混用两种位置。 |
+| 看懂界面 | `inspect` 可同时返回截图、控件树和字段 ID。用 `read` 读取指定字段或可见表格单元格。 |
+| 执行操作 | `act` 支持点击、滚动、按路径拖动和填写表单。已确定的步骤可合并为一次 [`act_sequence`](docs/API.md#run-a-sequence)。 |
+| 核对结果 | 将截图的 `revision` 用于下一步操作。遇到布局变化时重新观察。可[等待控件出现或画面稳定](docs/API.md#return-an-image-with-an-action)后再取图。 |
+| 交接控制 | `release` 归还单个窗口，`finish` 结束任务并归还全部窗口。 |
+
+[CLI 示例](docs/API.md#cli) · [MCP 工具](docs/API.md#mcp-tools) · [触控板支持](docs/API.md#precision-touchpads) · [构建指南](docs/BUILD.md) · [Hermes Desktop Lite](https://github.com/hejuntt1014/hermes-desktop-lite)
+
+## 输入与隐私
+
+- 原位控制默认使用独立指针模式。前台手势结束后，LiteCUA 会尝试恢复鼠标位置。你主动移动鼠标时，以你的操作为准。
+
+- 工作屏和主屏共享 Windows 登录会话、焦点和剪贴板。部分应用会自行激活，显式前台输入或画笔操作可能移动系统指针。
+- 预览留在本机。客户端请求的截图、窗口标题和控件文字可能发送给模型提供商。整屏截图可能包含其他窗口。
+- 每个已解锁的交互桌面同时运行一个任务。管理员窗口、受保护内容和部分远程桌面环境可能无法控制。
 
 ## 更新与移除
 
-运行新版 `.\LiteCUA.exe update all` 更新已接入的客户端。运行 `.\LiteCUA.exe uninstall codex` 断开指定客户端。共用的技能在最后一个客户端断开后移除。工作屏驱动可在设置窗口单独卸载。
+运行新版 `.\LiteCUA.exe update all` 更新已接入的客户端。用 `.\LiteCUA.exe uninstall codex` 断开指定客户端。共用技能会在最后一个客户端断开后移除。工作屏驱动可在设置中单独卸载，卸载前请确认其他应用不再使用它。
 
-## 使用边界
-
-- 工作屏使用触控输入时，LiteCUA 可为兼容的[精确式触控板](docs/API.md#precision-touchpads)补偿丢失的移动、点击、按压拖动和双指纵向滚动。
-- 工作屏与主屏共享 Windows 登录会话、焦点和剪贴板。应用可能自行激活，部分自绘控件会忽略后台输入。
-- 预览留在本机。客户端请求的截图、窗口标题和控件文字可能发送给模型提供商。整屏截图可能包含其他窗口。
-- 需要已解锁的交互桌面。同一桌面一次运行一个工作屏任务。部分管理员窗口、受保护画面和远程桌面环境不支持控制。
-
-[操作手册](docs/API.md) · [从源码构建](docs/BUILD.md) · [Hermes Desktop Lite](https://github.com/hejuntt1014/hermes-desktop-lite) · [MIT](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md)
+[MIT 许可证](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md)

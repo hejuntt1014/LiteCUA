@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="248" viewBox="0 0 1200 248" role="img" aria-labelledby="title desc">
+  <title id="title">LiteCUA</title>
+  <desc id="desc">Windows computer use for AI agents. A note on the main screen and a landscape taking shape on a second display.</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".3"><stop stop-color="#091120"/><stop offset="1" stop-color="#0b2033"/></linearGradient>
+    <radialGradient id="halo"><stop stop-color="#1661c6" stop-opacity=".66"/><stop offset="1" stop-color="#1661c6" stop-opacity="0"/></radialGradient>
+    <radialGradient id="mint"><stop stop-color="#11d9bf" stop-opacity=".4"/><stop offset="1" stop-color="#11d9bf" stop-opacity="0"/></radialGradient>
+    <linearGradient id="doc" x2=".6" y2="1"><stop stop-color="#416498"/><stop offset="1" stop-color="#11284c"/></linearGradient>
+    <linearGradient id="glass" x2=".6" y2="1"><stop stop-color="#6fcbf3"/><stop offset=".3" stop-color="#245593"/><stop offset="1" stop-color="#132d55"/></linearGradient>
+    <linearGradient id="edge" x2="1" y2=".75"><stop stop-color="#bafcff"/><stop offset="1" stop-color="#4994fc"/></linearGradient>
+    <linearGradient id="ridge" x2="1" y2=".4"><stop stop-color="#4d73f8"/><stop offset="1" stop-color="#56deeb"/></linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.3" fill="#9bd9ff" opacity=".22"/></pattern>
+    <clipPath id="frame"><rect width="1200" height="248" rx="20"/></clipPath>
+    <clipPath id="canvas"><rect x="7" y="27" width="254" height="126" rx="7"/></clipPath>
+    <path id="arrow" d="M0 0L18 54 26 30 52 21Z"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="248" fill="url(#base)"/>
+    <ellipse cx="748" cy="197" rx="384" ry="262" fill="url(#halo)"/>
+    <ellipse cx="1090" cy="49" rx="305" ry="240" fill="url(#mint)"/>
+    <rect x="562" width="638" height="248" fill="url(#dots)"/>
+    <g transform="translate(72 61)">
+      <rect x="3" y="3" width="61" height="45" rx="9" fill="none" stroke="#57e1ce" stroke-width="6"/>
+      <rect x="25" y="21" width="60" height="48" rx="10" fill="white" stroke="#0e1a2b" stroke-width="4"/>
+      <use href="#arrow" transform="translate(42 34) scale(.5)" fill="#173149"/>
+    </g>
+    <g font-family="Inter,Arial,Helvetica,sans-serif">
+      <text x="176" y="126" font-size="82" font-weight="700" letter-spacing="-3.5" fill="#f5f9ff">LiteCUA</text>
+      <text x="73" y="182" font-size="29" letter-spacing="-.5" fill="#c3d7f4">Windows computer use for AI agents</text>
+    </g>
+    <g transform="matrix(1 -.105 0 1 588 62)">
+      <rect width="238" height="154" rx="13" fill="url(#doc)" stroke="url(#edge)" stroke-width="2"/>
+      <path d="M1 27H237" stroke="#88baef" opacity=".65"/>
+      <g fill="#b0d4ff"><circle cx="16" cy="14" r="3.4"/><circle cx="27" cy="14" r="3.4"/><circle cx="38" cy="14" r="3.4"/></g>
+      <g stroke-linecap="round" stroke-width="7">
+        <path d="M22 50H118" stroke="#e3eeff"/>
+        <path d="M53 79H186M53 103H158M53 127H131" stroke="#99bdf9"/>
+      </g>
+      <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 77l5 5 10-11m-15 30 5 5 10-11" stroke="#69ffdc"/>
+        <rect x="22" y="120" width="13" height="13" rx="3" stroke="#6997d7"/>
+      </g>
+      <path d="M140 118v18" stroke="#65ffdc" stroke-width="3"/>
+    </g>
+    <path d="M779 165Q816 238 906 198" stroke="#75fff3" stroke-width="2" fill="none" stroke-dasharray="5 6"/>
+    <circle cx="779" cy="165" r="5" fill="#7cffe5"/>
+    <g transform="matrix(1 -.105 0 1 854 65)">
+      <rect x="-4" y="4" width="268" height="160" rx="13" fill="#0b245c" stroke="#397dce"/>
+      <rect width="268" height="160" rx="13" fill="url(#glass)" stroke="url(#edge)" stroke-width="2.2"/>
+      <g fill="#bcffff"><circle cx="17" cy="14" r="3.4"/><circle cx="28" cy="14" r="3.4"/><circle cx="39" cy="14" r="3.4"/></g>
+      <g clip-path="url(#canvas)">
+        <rect x="7" y="27" width="254" height="126" fill="#112a54"/>
+        <circle cx="194" cy="72" r="22" fill="#ffcf75"/>
+        <path d="M3 146L111 49 167 112 200 89 279 148V167H3Z" fill="url(#ridge)"/>
+        <path d="M74 82L111 49 144 86 127 78 116 87 105 70 96 80Z" fill="#e0f8ff"/>
+        <path d="M5 140Q58 110 118 131T274 103V167H5Z" fill="#2359c0"/>
+        <path d="M4 110Q98 156 171 123L198 116" stroke="#65ffe0" stroke-width="5" fill="none" stroke-linecap="round"/>
+      </g>
+      <circle cx="198" cy="116" r="12" stroke="#67ffdf" stroke-width="2" fill="#0d375f" fill-opacity=".3"/>
+      <use href="#arrow" transform="translate(199 116) scale(.91)" stroke="#122744" stroke-width="5" stroke-linejoin="round" fill="white"/>
+    </g>
+  </g>
+</svg>
