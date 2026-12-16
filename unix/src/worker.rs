@@ -317,7 +317,11 @@ impl State {
             cmd.env(k, v);
         }
         if env.iter().any(|(k, _)| k == "DISPLAY") {
-            cmd.env_remove("WAYLAND_DISPLAY").env("GDK_BACKEND", "x11").env("QT_QPA_PLATFORM", "xcb");
+            cmd.env_remove("WAYLAND_DISPLAY")
+                .env("GDK_BACKEND", "x11")
+                .env("QT_QPA_PLATFORM", "xcb")
+                .env("SDL_VIDEODRIVER", "x11")
+                .env("XDG_SESSION_TYPE", "x11");
         }
         if let Some(cwd) = q["cwd"].as_str().filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
@@ -841,7 +845,12 @@ pub fn spawn() -> R<()> {
         .stderr(std::process::Stdio::null());
     // A shell bound to the work screen points DISPLAY at it. The worker must
     // still treat the user's own display as the main screen.
-    for (host, key) in [("LITECUA_HOST_DISPLAY", "DISPLAY"), ("LITECUA_HOST_XAUTHORITY", "XAUTHORITY")] {
+    for (host, key) in [
+        ("LITECUA_HOST_DISPLAY", "DISPLAY"),
+        ("LITECUA_HOST_XAUTHORITY", "XAUTHORITY"),
+        ("LITECUA_HOST_WAYLAND_DISPLAY", "WAYLAND_DISPLAY"),
+        ("LITECUA_HOST_XDG_SESSION_TYPE", "XDG_SESSION_TYPE"),
+    ] {
         if let Some(v) = std::env::var_os(host).filter(|v| !v.is_empty()) {
             cmd.env(key, v);
         }
