@@ -10,9 +10,11 @@
 
 **给 AI 一块工作屏，主屏留给你。** LiteCUA 让智能体在 Windows 虚拟副屏上操作你已经打开的应用。你可以继续在主屏写文档，随时查看进度，任务结束后取回窗口。
 
-![左侧主屏正在输入徒步行程，右侧 LiteCUA 在 Windows 画图里画雪山、树林和帐篷](assets/work-screen.gif)
+![主屏在 Hermes Lite 中切换主题和会话，右上角的 LiteCUA 工作屏预览中，LazPaint 正在画一只看晚霞的猫](assets/work-screen.webp)
 
-*双屏同步实录，加速播放。左侧在主屏输入行程，右侧由 LiteCUA 操作 Windows 画图。两边均由脚本驱动。*
+[28 秒演示](assets/litecua-showcase.mp4) · [原速录屏（1 分 46 秒）](assets/litecua-realtime.mp4) · [高清截图](assets/live-preview.png)
+
+主屏上，你在 [Hermes Lite](https://github.com/hejuntt1014/hermes-desktop-lite) 里换主题、给小猫取名、写明信片。与此同时，LiteCUA 在工作屏的 LazPaint 里继续画这只猫。两个窗口来自同一台 Windows 电脑的同步录屏。
 
 支持 **Windows 10 / 11 x64**。单个 `LiteCUA.exe` 即可接入 Codex、Claude Code、OpenCode 和 DeepSeek Harness。使用客户端已有的模型，无需另配网关或 API 密钥。
 
@@ -22,17 +24,17 @@
 - **随时接手单个窗口。** 遇到登录或确认步骤，先把相关窗口交回主屏。其他窗口留在工作屏，处理完再继续。
 - **看进度，随时停。** 主屏上的实时预览可以拖动、缩放和最小化。按 **Esc** 或点击顶部的「停止」结束控制，归还窗口并释放工作屏。
 
-![主屏实录截图。左侧为行程笔记，右上角的 LiteCUA 悬浮窗实时显示画图进度，顶部是停止按钮](assets/live-preview.png)
+![Hermes Lite 展开会话侧栏，右上角的工作屏预览显示画好的海边晚霞和小猫](assets/live-preview.png)
 
-*主屏实录截图。左侧是演示笔记，右上角是 LiteCUA 的工作屏预览窗。*
+*演示中的两组操作由脚本驱动。晚霞是预先生成的 AI 底图，猫、栏杆和流星等前景由 LiteCUA 操作画笔逐笔绘制。*
 
 ## 快速开始
 
 1. 从 [Releases](https://github.com/hejuntt1014/LiteCUA/releases) 下载 `LiteCUA.exe`，核对同一版本的 `SHA256SUMS.txt`，双击运行。
 2. 在常用客户端旁点击「接入」。需要虚拟工作屏时，再点击「安装驱动」。兼容驱动可以复用，首次安装需要管理员权限。
-3. 重启客户端，新建会话，选择支持图片和工具调用的模型。打开一张空白画布，试试下面的指令。
+3. 重启客户端，新建会话，选择支持图片和工具调用的模型。在 LazPaint 中新建空白画布，试试下面的指令。
 
-> 用 LiteCUA 把我打开的画图移到工作屏。画一座蓝色雪山、两棵松树和一顶橙色帐篷。截图检查成品，再把窗口还给我。不要保存或关闭画图。
+> 用 LiteCUA 把 LazPaint 移到工作屏。画一只坐在栏杆上看流星的猫，用剪影表现。截图检查成品，再把窗口还给我。不要保存或关闭画布。
 
 [下载版](https://github.com/hejuntt1014/LiteCUA/blob/v0.1.0-preview.1/README.md)为未签名的预览版。默认构建使用 VirtualDrivers。本文演示录制于 Windows 11，使用[源码构建](docs/BUILD.md#litedisplay-lab-build)和 [LiteDisplay](https://github.com/hejuntt1014/LiteDisplay) 测试驱动。
 
