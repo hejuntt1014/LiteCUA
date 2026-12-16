@@ -19,8 +19,10 @@ const HELP: &str = "lite-control (LiteCUA for Linux and macOS)
 
   lite-control --gateway --socket NAME serve|mcp|status|stop
   lite-control --gateway --socket NAME call TOOL [JSON]
-  lite-control status | stop | version
+  lite-control status | stop [--force] | version
   lite-control display open|close|env      the work screen
+                                           (close refuses while apps are open on it;
+                                            --force ends them)
   lite-control launch PROGRAM [ARGS…]      start a program on the work screen
   lite-control frame [MAX] [OUT.png]       one preview frame and the control state
   lite-control peek                        the control state only
@@ -44,10 +46,11 @@ fn main() {
             Some(r) => result(r),
             None => worker::idle_status(),
         }),
-        "stop" => emit(&result(stop_worker())),
+        "stop" => emit(&result(stop_worker(a.iter().any(|x| x == "--force")))),
         "display" => {
             let action = a.get(1).map(String::as_str).unwrap_or("env");
-            let r = result(worker::send(&json!({"tool":"$work","action":action})));
+            let force = a.iter().any(|x| x == "--force");
+            let r = result(worker::send(&json!({"tool":"$work","action":action,"force":force})));
             if action == "env" && a.iter().any(|x| x == "--shell") {
                 if let Some(env) = r["env"].as_object() {
                     for (k, v) in env {
@@ -90,12 +93,12 @@ fn main() {
     }
 }
 
-fn stop_worker() -> R {
+fn stop_worker(force: bool) -> R {
     let path = ipc::worker_path();
     if !ipc::alive(&path) {
         return Ok(json!({"ok":true,"running":false}));
     }
-    ipc::request(&path, &json!({"tool":"$shutdown"}), std::time::Duration::from_secs(10))
+    ipc::request(&path, &json!({"tool":"$shutdown","force":force}), std::time::Duration::from_secs(10))
 }
 
 fn finish(v: serde_json::Value) {

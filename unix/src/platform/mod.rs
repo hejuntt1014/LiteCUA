@@ -93,6 +93,12 @@ pub trait Platform: Send {
     fn work_open(&mut self) -> R<V>;
     fn work_close(&mut self) -> R<()>;
     fn work_active(&self) -> bool;
+    /// Apps whose windows live only on the work screen and would end with it.
+    /// macOS returns none: windows on a removed virtual display move to the
+    /// main display and keep running.
+    fn work_apps(&mut self) -> Vec<WinInfo> {
+        vec![]
+    }
     /// Put a window on the work screen (macOS parks it on the virtual display).
     fn park(&mut self, id: u64) -> R<()>;
     /// Return every parked window to where it was.

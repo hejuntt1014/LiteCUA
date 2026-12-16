@@ -711,6 +711,11 @@ impl Platform for Linux {
         self.work.is_some()
     }
 
+    fn work_apps(&mut self) -> Vec<WinInfo> {
+        let Some(w) = &self.work else { return vec![] };
+        w.display.clients().into_iter().filter_map(|c| w.display.info(c, WORK_BIT, Screen::Work)).collect()
+    }
+
     fn park(&mut self, _id: u64) -> R<()> {
         // X11 windows cannot move between X servers.
         Err(err("not_on_work_screen"))

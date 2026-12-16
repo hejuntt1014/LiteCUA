@@ -79,6 +79,9 @@ pub struct State {
     targets: Vec<u64>,
     mark: Option<Mark>,
     last_request: Instant,
+    /// Asked to stop, but the work screen still holds apps. The engine keeps
+    /// the screen until they have all closed.
+    lingering: bool,
 }
 
 impl State {
@@ -94,12 +97,17 @@ impl State {
             targets: vec![],
             mark: None,
             last_request: Instant::now(),
+            lingering: false,
         }
     }
 
     pub fn handle(&mut self, q: &V) -> V {
         self.last_request = Instant::now();
         let tool = text(q, "tool");
+        if !matches!(tool, "$status" | "$peek" | "$frame") {
+            // Used again after a stop.
+            self.lingering = false;
+        }
         match tool {
             "$status" => return self.status(),
             "$peek" => return self.peek(),
@@ -131,14 +139,65 @@ impl State {
         self.last_request.elapsed()
     }
 
-    pub fn work_active(&self) -> bool {
-        self.platform.work_active()
-    }
-
-    pub fn shutdown(&mut self) {
+    /// Give windows and devices back. The work screen closes too unless apps
+    /// are still open on it and `force` is not set: closing an X display ends
+    /// its apps, and whether they end is for the agent or the user to decide.
+    /// Returns the apps that kept it open.
+    pub fn shutdown(&mut self, force: bool) -> Vec<V> {
         self.platform.unpark_all();
         self.platform.release_devices();
-        let _ = self.platform.work_close();
+        self.targets.clear();
+        let apps = if force { vec![] } else { self.work_apps() };
+        if apps.is_empty() {
+            let _ = self.platform.work_close();
+        }
+        apps
+    }
+
+    fn work_apps(&mut self) -> Vec<V> {
+        self.platform
+            .work_apps()
+            .into_iter()
+            .map(|w| json!({"app":w.app,"pid":w.pid,"title":w.title}))
+            .collect()
+    }
+
+    /// Whether the engine can exit now. A stopped or orphaned engine stays
+    /// while the work screen holds apps, then closes the empty screen.
+    pub fn may_exit(&mut self, owner_gone: bool) -> bool {
+        let idle = self.idle_for() > Duration::from_secs(30 * 60);
+        if !(owner_gone || self.lingering || idle) {
+            return false;
+        }
+        if !self.platform.work_active() {
+            return true;
+        }
+        if !self.work_apps().is_empty() {
+            if owner_gone && !self.lingering {
+                self.shutdown(false);
+                self.lingering = true;
+            }
+            return false;
+        }
+        true
+    }
+
+    /// `close` that refuses while apps are open, unless forced.
+    fn close_work(&mut self, force: bool) -> R<()> {
+        let apps = if force { vec![] } else { self.work_apps() };
+        if !apps.is_empty() {
+            let names: Vec<&str> = apps.iter().filter_map(|a| a["app"].as_str()).collect();
+            let mut e = fail(
+                "work_screen_busy",
+                &format!("Apps are still open on the work screen ({}). Close them first; closing the screen would end them.", names.join(", ")),
+            );
+            e["apps"] = json!(apps);
+            return Err(e);
+        }
+        self.platform.unpark_all();
+        self.platform.work_close()?;
+        self.targets.clear();
+        Ok(())
     }
 
     fn status(&mut self) -> V {
@@ -201,11 +260,7 @@ impl State {
                 self.paused = false;
                 self.stopped = None
             }
-            "close_display" => {
-                self.platform.unpark_all();
-                self.platform.work_close()?;
-                self.targets.clear();
-            }
+            "close_display" => self.close_work(false)?,
             _ => return Err(err("invalid_action")),
         }
         Ok(json!({"ok":true,"paused":self.paused,"stopped":self.stopped.is_some(),"display_active":self.platform.work_active()}))
@@ -220,8 +275,7 @@ impl State {
                 Ok(json!({"ok":true,"work_screen":d,"env":env}))
             }
             "close" => {
-                self.platform.unpark_all();
-                self.platform.work_close()?;
+                self.close_work(q["force"] == true)?;
                 Ok(json!({"ok":true,"display_active":false}))
             }
             "env" => {
@@ -266,8 +320,13 @@ impl State {
                 Ok(())
             });
         }
-        let child = cmd.spawn().map_err(sys)?;
-        Ok(json!({"ok":true,"pid":child.id(),"message":"Started on the work screen. List windows to find its window_id."}))
+        let mut child = cmd.spawn().map_err(sys)?;
+        let pid = child.id();
+        // Reap it when it exits. It keeps running if the engine stops first.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(json!({"ok":true,"pid":pid,"message":"Started on the work screen. List windows to find its window_id."}))
     }
 
     fn channel_key(q: &V) -> R<String> {
@@ -656,9 +715,10 @@ pub fn run() {
         std::thread::spawn(move || loop {
             sleep_ms(15_000);
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            // Lite gone: give windows back and close the work screen with it.
-            if !owner_alive() || s.idle_for() > Duration::from_secs(30 * 60) && !s.work_active() {
-                s.shutdown();
+            // Lite gone, stopped or idle: give windows back, and leave once the
+            // work screen has no apps open.
+            if s.may_exit(!owner_alive()) {
+                s.shutdown(true);
                 let _ = std::fs::remove_file(ipc::worker_path());
                 std::process::exit(0);
             }
@@ -668,7 +728,12 @@ pub fn run() {
     ipc::serve(listener, move |q| {
         let mut s = handler_state.lock().unwrap_or_else(|e| e.into_inner());
         if text(&q, "tool") == "$shutdown" {
-            s.shutdown();
+            let apps = s.shutdown(q["force"] == true);
+            if !apps.is_empty() {
+                s.lingering = true;
+                return Some(json!({"ok":true,"running":true,"work_screen_kept":true,"apps":apps,
+                    "message":"Stopped. The work screen stays open until its apps close."}));
+            }
             let _ = std::fs::remove_file(ipc::worker_path());
             return None;
         }

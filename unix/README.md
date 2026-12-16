@@ -28,10 +28,18 @@ The binary is `target/release/lite-control`.
 | `smart` | Like `main`, and tries to move the window to the work screen. | Like `main`, and parks the window on the virtual display when it can. |
 | `work` (工作屏) | A private Xvfb display. Only apps launched there are visible to the agent. `bring_to_front` is refused (`work_screen_only`). | A CGVirtualDisplay. Windows are moved there instead of being minimized, and stay live, so a preview can show them. |
 
+## Work screen lifetime
+
+Closing an X display ends every app on it, so on Linux the engine never closes the work screen while apps are open there:
+
+- `display close` refuses with `work_screen_busy` and lists the apps. The agent closes them, or the caller passes `--force` after warning the user.
+- `stop`, Hermes Lite quitting, or a long idle give the mouse and windows back but keep the work screen while apps are open. Once the last one closes, the screen and the engine go away.
+- On macOS removing the virtual display moves its windows to the main display, so apps keep running either way.
+
 ## Lite-only verbs
 
 ```bash
-lite-control display open|close|env [--shell]   # work screen (Linux Xvfb / macOS virtual display)
+lite-control display open|close|env [--shell]   # work screen (Linux Xvfb / macOS virtual display); close [--force]
 lite-control launch PROGRAM ARGS...             # start an app on the work screen
 lite-control frame [MAX] [OUT.png]              # current work-screen or target frame for a preview, plus status
 lite-control peek                               # status only (pause/stop state, work display, target windows)
