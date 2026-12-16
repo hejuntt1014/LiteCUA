@@ -1,0 +1,734 @@
+{
+  "tools": [
+    {
+      "name": "start_session",
+      "description": "start session",
+      "capabilities": [
+        "session.lifecycle.start",
+        "session.capture_scope"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_session",
+      "description": "get session",
+      "capabilities": [
+        "session.lifecycle.read"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "end_session",
+      "description": "end session",
+      "capabilities": [
+        "session.lifecycle.end"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_config",
+      "description": "get config",
+      "capabilities": [
+        "config.read"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "set_config",
+      "description": "set config",
+      "capabilities": [
+        "config.write"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {},
+          "max_image_dimension": {
+            "type": "integer"
+          },
+          "capture_scope": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "set_agent_cursor_enabled",
+      "description": "set agent cursor enabled",
+      "capabilities": [
+        "agent_cursor.set_enabled"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "cursor_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "list apps",
+      "capabilities": [
+        "app.list"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_windows",
+      "description": "list windows",
+      "capabilities": [
+        "window.list"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "on_screen_only": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_window_state",
+      "description": "get window state",
+      "capabilities": [
+        "accessibility.window_state",
+        "accessibility.tree",
+        "accessibility.tree.structured",
+        "accessibility.tree.bounded",
+        "accessibility.element_tokens",
+        "screen.capture",
+        "screen.capture.window"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "include_screenshot": {
+            "type": "boolean"
+          },
+          "include_accessibility_tree": {
+            "type": "boolean"
+          },
+          "max_elements": {
+            "type": "integer"
+          },
+          "max_depth": {
+            "type": "integer"
+          },
+          "tree_format": {
+            "type": "string",
+            "enum": [
+              "elements",
+              "markdown"
+            ]
+          },
+          "screenshot_out_file": {
+            "type": "string"
+          },
+          "max_image_dimension": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_desktop_state",
+      "description": "get desktop state",
+      "capabilities": [
+        "screen.capture",
+        "screen.dimensions"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "screenshot_out_file": {
+            "type": "string"
+          },
+          "max_image_dimension": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "click",
+      "description": "click",
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.left",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "element_token": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          },
+          "modifier": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "middle",
+              "right"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "double_click",
+      "description": "double click",
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.left",
+        "input.pointer.click.double",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "element_token": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          },
+          "modifier": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "middle",
+              "right"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "right_click",
+      "description": "right click",
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.right",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "element_token": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          },
+          "modifier": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "middle_click",
+      "description": "middle click",
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.middle",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "element_token": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          },
+          "modifier": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "move_cursor",
+      "description": "move cursor",
+      "capabilities": [
+        "agent_cursor.move",
+        "input.pointer.move"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "scroll",
+      "description": "scroll",
+      "capabilities": [
+        "input.pointer.scroll",
+        "accessibility.element_tokens",
+        "input.delivery_mode",
+        "input.scroll.coordinates"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "element_token": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          },
+          "modifier": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "direction": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "type text",
+      "capabilities": [
+        "input.keyboard.type",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "press key",
+      "capabilities": [
+        "input.keyboard.press",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "hotkey",
+      "description": "hotkey",
+      "capabilities": [
+        "input.keyboard.hotkey",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "drag",
+      "description": "drag",
+      "capabilities": [
+        "input.pointer.drag",
+        "input.delivery_mode"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "from_x": {
+            "type": "integer"
+          },
+          "from_y": {
+            "type": "integer"
+          },
+          "to_x": {
+            "type": "integer"
+          },
+          "to_y": {
+            "type": "integer"
+          },
+          "from_element": {
+            "type": "integer"
+          },
+          "to_element": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "modifier": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "middle",
+              "right"
+            ]
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "set_value",
+      "description": "set value",
+      "capabilities": [
+        "input.keyboard.type",
+        "accessibility.element_tokens"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          },
+          "element_token": {
+            "type": "string"
+          },
+          "value": {}
+        }
+      }
+    },
+    {
+      "name": "bring_to_front",
+      "description": "bring to front",
+      "capabilities": [
+        "window.activate"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  ]
+}

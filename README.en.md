@@ -18,6 +18,8 @@ On the main screen, two [Hermes Lite](https://github.com/hejuntt1014/hermes-desk
 
 Runs on **Windows 10 and 11 x64**. A single `LiteCUA.exe` connects to Codex, Claude Code, OpenCode and DeepSeek Harness. LiteCUA uses the model in your client. No separate gateway or API key is required.
 
+A Linux and macOS preview lives in [`unix/`](unix/README.md) and is currently used inside Hermes Lite. Linux has been tested on a virtual X11 display. **macOS has only been compiled and has not yet been tested on a real Mac.**
+
 ## Choose which windows to share
 
 - **Keep your session.** Move a signed-in browser and an open spreadsheet to the work screen to reconcile orders. You can also leave selected windows in place.
