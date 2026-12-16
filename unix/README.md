@@ -1,5 +1,7 @@
 # LiteCUA for Linux and macOS (preview)
 
+> **Status:** Linux was tested on Xvfb/Xephyr with openbox and GTK4 apps. macOS has only been compiled (`cargo check --target aarch64-apple-darwin`); it has not been run on a real Mac yet. See "Checking it on a Mac" below.
+
 `unix/` builds `lite-control` for Linux (X11, and X11 apps under Wayland through XWayland) and macOS. It speaks the same
 gateway protocol as the Windows engine in `native/` (`--gateway serve|mcp|call|status|stop`,
 the same 22 tool names in `gateway.json`, the same `s{rev}:{index}` element tokens,

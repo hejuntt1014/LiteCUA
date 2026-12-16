@@ -18,6 +18,8 @@
 
 支持 **Windows 10 / 11 x64**。单个 `LiteCUA.exe` 即可接入 Codex、Claude Code、OpenCode 和 DeepSeek Harness。使用客户端已有的模型，无需另配网关或 API 密钥。
 
+Linux 和 macOS 版（预览）在 [`unix/`](unix/README.md)，目前由 Hermes Lite 内置使用。Linux 已在 X11 虚拟屏上实测；**macOS 只通过了编译，还没有在真机上验证过。**
+
 ## 你决定把哪些窗口交给 AI
 
 - **保留登录状态。** 把已有的浏览器和表格移到工作屏，让 AI 对照两边的订单。也可以让指定窗口留在原位。
