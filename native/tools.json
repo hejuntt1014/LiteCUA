@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "status",
-      "description": "Check driver, active display, allowed_placements, default_placement and managed windows without starting a task.",
+      "description": "Check driver, active display, allowed_placements, default_placement and managed windows without starting a task. Includes current or latest task progress.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -88,7 +88,7 @@
     },
     {
       "name": "capture",
-      "description": "Get a fresh PNG and revision, optionally waiting for an after condition. Choose a window (client pixels) or virtual display (display pixels).",
+      "description": "Get a fresh PNG and revision, optionally waiting for an after condition. Choose a window (client pixels) or virtual display (display pixels). During a running batch this is a live read-only preview without a revision.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -362,7 +362,7 @@
     },
     {
       "name": "act_sequence",
-      "description": "Run predictable inputs with one window or display revision. Each item uses act arguments without target or revision. Prefer inspect then fill for forms. Check completed, one-based failed_step and the actual result. Add after=auto for a final image or wait for a named control.",
+      "description": "Run predictable inputs with one window or display revision. Each item uses act arguments without target or revision. Prefer inspect then fill for forms. Check completed, one-based failed_step and the actual result. Add after=auto for a final image or wait for a named control. For long batches use background=true. Check task_id with task before finish.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -515,11 +515,53 @@
           "label": {
             "type": "string",
             "description": "Exact accessible name for element conditions."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Return a task ID immediately after validation. Keep the session open. Use task for progress, images, pause, resume, cancellation and final results."
+          },
+          "notify_on_complete": {
+            "type": "boolean",
+            "description": "Request a completion notice for a background task. Delivery depends on the client. Check task to retrieve the result."
           }
         },
         "required": [
           "revision",
           "actions"
+        ]
+      }
+    },
+    {
+      "name": "task",
+      "description": "Check a sequence by task_id. Set image=true for a live preview. Pause at a gesture boundary, resume or cancel only this batch. Check state and result before acting again.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "status",
+              "wait",
+              "pause",
+              "resume",
+              "cancel"
+            ]
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15000
+          },
+          "image": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "task_id"
         ]
       }
     },

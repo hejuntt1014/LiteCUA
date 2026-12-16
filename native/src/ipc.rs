@@ -87,7 +87,11 @@ fn lock() -> Vec<u16> {
     wide(&format!(r"Local\{}", desktop()))
 }
 fn path() -> String {
-    let suffix = if cfg!(litedisplay) { "-litedisplay" } else { "" };
+    let suffix = if cfg!(litedisplay) {
+        "-litedisplay"
+    } else {
+        ""
+    };
     format!(r"\\.\pipe\LiteNative-{}{suffix}", desktop())
 }
 pub fn busy() -> bool {
@@ -156,7 +160,75 @@ pub fn send(q: V) -> R {
     }
     Ok(response)
 }
+fn aux_path(image: bool) -> String {
+    format!("{}-{}", path(), if image { "image" } else { "control" })
+}
+fn open(name: &str) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+        .open(name)
+}
+fn auxiliary(q: &V) -> R {
+    let image = q["command"] == "capture" || q["command"] == "task" && flag(q, "image");
+    let start = Instant::now();
+    loop {
+        if let Ok(pipe) = open(&aux_path(image)) {
+            return exchange(pipe, q);
+        }
+        if !busy() {
+            return Err(err("not_started"));
+        }
+        if start.elapsed() > Duration::from_millis(if image { 3000 } else { 350 }) {
+            return Err(err("worker_busy"));
+        }
+        sleep(10)
+    }
+}
+fn task(q: &V) -> R {
+    if text(q, "operation") != "wait" {
+        if flag(q, "image") && matches!(text(q, "operation"), "pause" | "resume" | "cancel") {
+            let mut control = q.clone();
+            control["image"] = json!(false);
+            let ack = auxiliary(&control)?;
+            if ack["ok"] != true {
+                return Ok(ack);
+            }
+            let mut image = q.clone();
+            image["operation"] = json!("status");
+            return auxiliary(&image).or(Ok(ack));
+        }
+        return auxiliary(q);
+    }
+    // Await at the client so another caller can still cancel during a wait.
+    let mut poll = q.clone();
+    poll["image"] = json!(false);
+    let start = Instant::now();
+    let budget = Duration::from_millis(if q.get("wait_ms").is_some() {
+        num(q, "wait_ms").clamp(0, 15000) as u64
+    } else {
+        5000
+    });
+    loop {
+        let v = auxiliary(&poll)?;
+        if v["ok"] != true {
+            return Ok(v);
+        }
+        if v.get("result").is_some() || start.elapsed() >= budget {
+            return if flag(q, "image") {
+                auxiliary(q)
+            } else {
+                Ok(v)
+            };
+        }
+        sleep(120);
+    }
+}
 fn send_once(q: &V) -> R {
+    if q["command"] == "task" {
+        return task(q);
+    }
     let cmd = text(&q, "command");
     if cmd == "diagnose" {
         return Ok(json!({"ok":true,"diagnostic":display::diagnose()}));
@@ -167,12 +239,7 @@ fn send_once(q: &V) -> R {
     let start = Instant::now();
     let mut launched = false;
     let conn = loop {
-        if let Ok(f) = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-            .open(path())
-        {
+        if let Ok(f) = open(&path()) {
             break f;
         }
         if !busy() && !launched {
@@ -185,8 +252,74 @@ fn send_once(q: &V) -> R {
             spawn_worker()?;
             launched = true;
         }
+        if matches!(
+            cmd,
+            "status" | "windows" | "displays" | "peek" | "capture" | "observe"
+        ) {
+            let mut probe = q.clone();
+            if !matches!(cmd, "status" | "windows" | "displays" | "peek") {
+                probe = json!({"command":"peek","session":label(q)});
+            }
+            if let Ok(v) = auxiliary(&probe)
+                && v["code"] != "no_active_task"
+            {
+                if v["ok"] != true || q["command"] == probe["command"] {
+                    return Ok(v);
+                }
+                if q.get("after").is_some() || flag(q, "crop") {
+                    return Err(err("task_active"));
+                }
+                let mut shot = q.clone();
+                shot["command"] = json!(if cmd == "observe"
+                    && !flag(q, "image")
+                    && q.get("output").is_none()
+                {
+                    "observe"
+                } else {
+                    "capture"
+                });
+                let snap = auxiliary(&shot)?;
+                if snap["code"] != "no_active_task" {
+                    let mut snap = snap;
+                    if let Some(name) = q["output"].as_str()
+                        && let Some(png) = snap["png"].as_str()
+                    {
+                        let f = std::path::Path::new(name);
+                        if !f.is_absolute()
+                            || !f.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))
+                        {
+                            return Err(err("invalid_output"));
+                        }
+                        let bytes = B64.decode(png).map_err(sys)?;
+                        fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open(f)
+                            .map_err(|_| err("invalid_output"))?
+                            .write_all(&bytes)
+                            .map_err(sys)?;
+                        snap.as_object_mut().unwrap().remove("png");
+                        snap["path"] = json!(name);
+                    }
+                    return Ok(snap);
+                }
+            }
+        } else if !matches!(cmd, "stop" | "pause" | "takeback" | "resume")
+            && !launched
+            && let Ok(v) = auxiliary(&json!({"command":"peek","session":label(q)}))
+            && v["code"] != "no_active_task"
+        {
+            return if v["ok"] == true {
+                Err(err("task_active"))
+            } else {
+                Ok(v)
+            };
+        }
+        if cmd == "peek" {
+            return Ok(json!({"ok":true,"code":"waiting"}));
+        }
         if start.elapsed() > Duration::from_secs(7) {
-            return Err(err("workspace_busy"));
+            return Err(err("worker_busy"));
         }
         sleep(15)
     };
@@ -276,6 +409,9 @@ impl Lifetime {
         if self.expired() {
             return Err(err("session_ended"));
         }
+        if tasks::cancelled() {
+            return Err(err("task_cancelled"));
+        }
         if self.pause.done() {
             return Err(err("paused"));
         }
@@ -295,8 +431,18 @@ pub fn worker() {
         if mutex.0.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
+        for image in [false, true] {
+            thread::spawn(move || {
+                serve_inner(&aux_path(image), true, |incoming, _| {
+                    Some(match incoming {
+                        Some((q, _)) => result(tasks::side(&q, image)),
+                        None => V::Null,
+                    })
+                });
+            });
+        }
         let mut s = Session::default();
-        serve(&path(), |incoming, elapsed| {
+        serve_inner(&path(), false, |incoming, elapsed| {
             // The previous turn can end after ConnectNamedPipe but before
             // dispatch. Give a new client the same explicit refusal as dispatch.
             if let Some((q, _)) = &incoming
@@ -313,6 +459,7 @@ pub fn worker() {
             {
                 return None;
             }
+            s.drain_pending();
             s.poll_popup();
             if let Some((q, h)) = incoming {
                 s.life.peer = h;
@@ -328,14 +475,22 @@ pub fn worker() {
         pad::wait_for_release();
     }
 }
-pub fn serve(path: &str, mut dispatch: impl FnMut(Option<(V, HANDLE)>, u64) -> Option<V>) {
+#[cfg(feature = "hermes")]
+pub fn serve(path: &str, dispatch: impl FnMut(Option<(V, HANDLE)>, u64) -> Option<V>) {
+    serve_inner(path, false, dispatch)
+}
+fn serve_inner(
+    path: &str,
+    side: bool,
+    mut dispatch: impl FnMut(Option<(V, HANDLE)>, u64) -> Option<V>,
+) {
     unsafe {
         let mut last = Instant::now();
         while dispatch(None, last.elapsed().as_secs()).is_some() {
             let h = CreateNamedPipeW(
                 wide(path).as_ptr(),
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                (if side { PIPE_WAIT } else { PIPE_NOWAIT }) | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 65536,
                 131073,
@@ -354,6 +509,9 @@ pub fn serve(path: &str, mut dispatch: impl FnMut(Option<(V, HANDLE)>, u64) -> O
                     return;
                 }
                 sleep(12)
+            }
+            if side {
+                SetNamedPipeHandleState(h, &PIPE_NOWAIT, null(), null());
             }
             let mut p = 0;
             if GetNamedPipeClientProcessId(h, &mut p) == 0
@@ -386,8 +544,9 @@ pub fn serve(path: &str, mut dispatch: impl FnMut(Option<(V, HANDLE)>, u64) -> O
                     Err(e) => sys(e),
                 }
             };
-            if writeln!(pipe, "{v}").is_ok() {
-                FlushFileBuffers(h);
+            let delivered = writeln!(pipe, "{v}").is_ok() && FlushFileBuffers(h) != 0;
+            if !delivered && !side && v["background"] == true && v["state"] == "running" {
+                tasks::abandon(text(&v, "task_id"));
             }
             DisconnectNamedPipe(h);
             last = Instant::now();

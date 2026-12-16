@@ -33,7 +33,7 @@ Uninstall removes the managed client entry. Other clients keep their shared skil
 
 ## MCP tools
 
-Use one active workspace per interactive desktop. A second controller receives `workspace_busy`. MCP sessions are assigned by the server. The work screen opens on `start`, not on connecting or discovering tools.
+Use one active workspace per interactive desktop. `workspace_busy` means another session owns the desktop. After it finishes, start your session and observe again before sending input. `worker_busy` means the engine could not accept the request while processing another command. Check its status when the command finishes. MCP sessions are assigned by the server. The work screen opens on `start`, not on connecting or discovering tools.
 
 | Tool | Arguments and behavior |
 | --- | --- |
@@ -47,6 +47,7 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `act_sequence` | One target and `revision`, 1–64 input objects in `actions`, optional final feedback. |
+| `task` | Check a batch by `task_id`. Operations include `status`, `wait`, `pause`, `resume` and `cancel`. Set `image: true` for a progress frame. |
 | `release` | `window` restores its original position. Add matching `pid` and `primary: true` to hand it to the user. |
 | `finish` | Return all managed windows and close the work screen. The driver remains installed. |
 
@@ -78,6 +79,18 @@ With `via: "foreground"`, a focused in-place window accepts system input for `ho
 ### Run a sequence
 
 Call `act_sequence` over MCP. For the CLI, add `"command":"sequence"` and the active `"session"` to the object. Pipe it to `LiteCUA.exe request` or save it as a local UTF-8 file and use `LiteCUA.exe request --file task.json` or `LiteCUA.exe request task.json`. Use `LiteCUA.exe help request` for an example.
+
+### Background execution
+
+Set `background: true` to return a `task_id` once the sequence passes validation. Keep the same session open. Check `state`, `completed` and `total` while it runs. A terminal state of `completed`, `failed` or `cancelled` includes `result`. A successful status request alone does not establish that the actions succeeded.
+
+```powershell
+LiteCUA.exe task --session demo --task-id ID --operation wait --wait-ms 5000 --image
+```
+
+The wait budget defaults to 5 seconds and is capped at 15 seconds per call. Other requests can inspect, pause or cancel the batch while a caller waits. A pause takes effect at a gesture boundary. Use `cancel` to abandon remaining input while keeping the workspace. Check the outcome of any action already attempted. Use a new capture and revision to submit revised actions. The current task and up to eight previous background results are available within the session. Older results omit the final frame and revision.
+
+During input, `capture` can return a live `preview_only` image. This preserves the current action's revision. After completion, use a new capture or the final result's revision for input. Set `notify_on_complete: true` on a background sequence to receive an MCP `notifications/message` at info level in clients supporting logging.
 
 ```json
 {"window":123456,"revision":"FROM_CAPTURE","actions":[

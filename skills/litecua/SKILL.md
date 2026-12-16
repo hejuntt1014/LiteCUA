@@ -18,6 +18,10 @@ Use the local `litecua` MCP server. It controls this Windows login. Keep the use
 
 ## Group known steps
 
+For a long sequence, set `background: true` on `act_sequence`. Keep the session open. Use `task` with its `task_id` and `operation: "wait"` to check progress, optionally with `image: true`. A `preview_only` frame is for inspection. Obtain a fresh revision before sending further input. Check `state` and `result` before calling `finish`.
+
+Use `pause` to pause at a gesture boundary and `resume` for your own pause. Use `cancel` to stop remaining actions without closing the workspace. Inspect the actual outcome before submitting revised steps. On `task_active` or `worker_busy`, check `status`. On `workspace_busy`, another session owns the desktop. Wait or leave the task pending.
+
 For forms, start with `inspect` (image and labels), then group `fill`, `choose`, `toggle` and `invoke` using its revision. When a button becomes available after validation, use `after: "element_enabled"` with its exact label. A stable image can still show a loading screen.
 
 Prefer `act_sequence` (CLI `sequence`) when the next steps are predictable. Use one window or display, one revision and an `actions` array. Each item is an input from `act` without the target or revision. You can mix actions and repeat any input, including separate drags. Use `after: "auto"` for one final image. Omit it for a compact result when pixels are unnecessary.
