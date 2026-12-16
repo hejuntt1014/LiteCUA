@@ -44,6 +44,7 @@ mod panel;
 mod probe;
 mod routing;
 mod setup;
+mod tasks;
 use desktop::*;
 use engine::Session;
 type R<T = V> = Result<T, V>;
@@ -69,7 +70,16 @@ fn err(code: &str) -> V {
             "Use SVG paths starting with M and at least one movement, up to 8192 sampled points. Each M begins a separate drag."
         }
         "workspace_busy" => {
-            "This desktop is in use by another control session. Check status before retrying."
+            "Another session owns the desktop. Wait for it to finish, then start and observe again, or end your task."
+        }
+        "task_active" => {
+            "A sequence is running. Use task with its task_id to inspect, pause or cancel it. No new action was sent."
+        }
+        "unknown_task" => {
+            "Check status for the current task ID. This request did not modify the task."
+        }
+        "worker_busy" => {
+            "The control engine is still busy. This request was not dispatched. Check status after the current operation finishes."
         }
         "work_screen_only" => {
             "The desktop allows only the work display. Bind the window with placement=work and use targeted input."
@@ -155,7 +165,12 @@ fn request(a: &[String]) -> R {
         let k = k
             .strip_prefix("--")
             .ok_or_else(|| err("invalid_argument"))?;
-        let k = if k == "timeout-ms" { "timeout_ms" } else { k };
+        let k = match k {
+            "timeout-ms" => "timeout_ms",
+            "task-id" => "task_id",
+            "wait-ms" => "wait_ms",
+            _ => k,
+        };
         if q.get(k).is_some() {
             return Err(err("duplicate_argument"));
         }

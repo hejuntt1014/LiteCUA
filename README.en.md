@@ -10,9 +10,11 @@
 
 **Give your agent a second screen. Keep your main screen for yourself.** LiteCUA moves the Windows apps you already have open to a virtual monitor. Keep writing on your main display, watch the agent in a live preview and take your windows back when you're ready.
 
-![A trip itinerary appears on the main screen while LiteCUA draws mountains, trees and a tent in Windows Paint on the work screen](assets/work-screen.gif)
+![Switching themes and conversations in Hermes Lite while LiteCUA draws a cat against the sunset in LazPaint](assets/work-screen.webp)
 
-*Synchronized recording, sped up. A script types in a notebook on the left while LiteCUA follows scripted drawing commands in Windows Paint on the right.*
+[28-second demo](assets/litecua-showcase.mp4) · [Real-time recording (1:46)](assets/litecua-realtime.mp4) · [Full-size screenshot](assets/live-preview.png)
+
+On the main screen, two [Hermes Lite](https://github.com/hejuntt1014/hermes-desktop-lite) chats are open. While you switch themes and draft a postcard, LiteCUA keeps drawing in LazPaint. Both windows were recorded together on the same Windows desktop.
 
 Runs on **Windows 10 and 11 x64**. A single `LiteCUA.exe` connects to Codex, Claude Code, OpenCode and DeepSeek Harness. LiteCUA uses the model in your client. No separate gateway or API key is required.
 
@@ -22,17 +24,17 @@ Runs on **Windows 10 and 11 x64**. A single `LiteCUA.exe` connects to Codex, Cla
 - **Take back one window.** If a site needs your sign-in or approval, ask the agent to return just that window. The others can stay on the work screen.
 - **Stay in control.** Drag, resize or minimize the preview. Press **Esc** or click **Stop** to end control, restore the windows and release the virtual monitor.
 
-![Main desktop with a sample notebook, the live Paint preview in the upper right and the LiteCUA stop control at the top](assets/live-preview.png)
+![Hermes Lite with its conversation sidebar open and the finished sunset scene in the floating work-screen preview](assets/live-preview.png)
 
-*The main desktop during the recording. The notebook is a demo app. The floating window in the upper right is LiteCUA’s live preview.*
+*The demo uses scripted input on both screens. LiteCUA draws the foreground, including the cat, railing and shooting star, over a prepared AI-generated sunset.*
 
 ## Quick start
 
 1. Download `LiteCUA.exe` from [Releases](https://github.com/hejuntt1014/LiteCUA/releases), check its hash against the matching `SHA256SUMS.txt` and open it.
 2. Click **Connect** next to your client. For a virtual monitor, click **Install driver**. LiteCUA can reuse a compatible driver. The first installation requires administrator privileges.
-3. Restart the client. Start a chat with a model that supports images and tool calls. Open a blank canvas in Paint and try this prompt.
+3. Restart the client. Start a chat with a model that supports images and tool calls. Open a blank canvas in LazPaint and try this prompt.
 
-> Use LiteCUA to move Paint to the work screen. Draw a blue mountain with a snowcap, two pine trees and an orange tent. Check the result with a screenshot and return Paint to my main display. Leave the canvas open and unsaved.
+> Use LiteCUA to move LazPaint to the work screen. Draw the silhouette of a cat sitting on a railing, looking at a shooting star. Check the result with a screenshot, then return the window to my main display. Leave the canvas open and unsaved.
 
 The [downloadable preview](https://github.com/hejuntt1014/LiteCUA/blob/v0.1.0-preview.1/README.en.md) is unsigned. The default build uses VirtualDrivers. The demo was recorded on Windows 11 with a [source build](docs/BUILD.md#litedisplay-lab-build) and the [LiteDisplay](https://github.com/hejuntt1014/LiteDisplay) test driver.
 

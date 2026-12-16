@@ -20,9 +20,9 @@ pub fn refresh() {
 }
 static WATCH: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "hermes")]
-pub fn watch(s: display::Screen) {
+pub fn watch(s: Option<display::Screen>) {
     WATCH.store(true, Ordering::Release);
-    start(Some(s))
+    start(s)
 }
 static LOCATE: Mutex<Option<(bool, Option<Instant>)>> = Mutex::new(None);
 static LAST_MAIN: Mutex<Option<input::Pt>> = Mutex::new(None);
@@ -404,6 +404,11 @@ unsafe fn run() {
             DispatchMessageW(&msg);
         }
         let work = SOURCE.lock().unwrap().is_some();
+        if !work && !view.is_null() && WATCH.load(Ordering::Acquire) {
+            VIEW.store(0, Ordering::Release);
+            DestroyWindow(view);
+            view = null_mut();
+        }
         if work
             && view.is_null()
             && ((!scoped && !cfg!(feature = "hermes")) || WATCH.load(Ordering::Acquire))

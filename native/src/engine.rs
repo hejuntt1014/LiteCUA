@@ -40,8 +40,15 @@ struct PopupWait {
     deadline: Instant,
     next: Instant,
 }
+struct Plan {
+    h: H,
+    seen: Seen,
+    request: V,
+    paths: Vec<Vec<Vec<input::Pt>>>,
+}
 #[derive(Default)]
 pub struct Session {
+    pending: Option<Plan>,
     routes: routing::Routes,
     pending_popup: Option<PopupWait>,
     pub session: String,
@@ -74,7 +81,11 @@ impl Session {
         self.targets.clear();
         self.seen.clear();
         self.clicked.clear();
-        let released = if self.work.take().is_some() { self.surface.close() } else { Ok(()) };
+        let released = if self.work.take().is_some() {
+            self.surface.close()
+        } else {
+            Ok(())
+        };
         self.life.closed.set();
         released
     }
@@ -92,12 +103,14 @@ impl Session {
         #[cfg(not(litedisplay))]
         let (installed, version) = (
             device.is_some(),
-            device.as_deref().and_then(display::installed_driver_version),
+            device
+                .as_deref()
+                .and_then(display::installed_driver_version),
         );
         #[cfg(litedisplay)]
         let (installed, version) = (backend::installed(), None::<String>);
         let engine = "2.0.23";
-        let status = json!({"ok":true,"version":engine,"engine_version":engine,"driver_version":version,"display_backend":backend::NAME,"running":!self.session.is_empty(),"driver_installed":installed,"pointer_mode":if self.shared{"shared"}else{"independent"},"display_active":self.work.is_some(),"displays":screens,"windows":entries,"paused":self.paused,"route":if self.work.is_some(){"work"}else{"main"},"pad_assist":pad::available(),"foreground_entries":focus::count(),"routing":self.routes.summary(),"capabilities":{"window_capture":true,"action_observation":true,"action_sequence":true,"inspect_image":true,"inspect_tree":true,"foreground_input":env::var_os("LITE_CONTROL_SESSION").is_none(),"control_patterns":true,"virtual_display":true,"display_actions":["observe","capture","select","click","hover","scroll","drag","right_click","double_click","type","key","sequence"],"work_pointer":true,"mixed_windows":true,"touchpad_assist":true,"touchpad_gestures":true,"independent_pointer":true,"actions":INPUTS,"sequence":true,"inspect":true,"tree":true,"feedback":true}});
+        let status = json!({"ok":true,"version":engine,"engine_version":engine,"driver_version":version,"display_backend":backend::NAME,"running":!self.session.is_empty(),"driver_installed":installed,"pointer_mode":if self.shared{"shared"}else{"independent"},"display_active":self.work.is_some(),"displays":screens,"windows":entries,"paused":self.paused,"route":if self.work.is_some(){"work"}else{"main"},"pad_assist":pad::available(),"foreground_entries":focus::count(),"routing":self.routes.summary(),"capabilities":{"window_capture":true,"action_observation":true,"action_sequence":true,"background_sequence":true,"task_control":true,"live_preview":true,"inspect_image":true,"inspect_tree":true,"foreground_input":env::var_os("LITE_CONTROL_SESSION").is_none(),"control_patterns":true,"virtual_display":true,"display_actions":["observe","capture","select","click","hover","scroll","drag","right_click","double_click","type","key","sequence"],"work_pointer":true,"mixed_windows":true,"touchpad_assist":true,"touchpad_gestures":true,"independent_pointer":true,"actions":INPUTS,"sequence":true,"inspect":true,"tree":true,"feedback":true}});
         #[cfg(litedisplay)]
         let status = {
             let mut value = status;
@@ -155,8 +168,12 @@ impl Session {
         }
         if !to.is_empty() {
             let dest = if to == "virtual" {
-                let bound = self.work.as_ref().ok_or_else(|| err("virtual_unavailable"))?;
-                display::screens().into_iter()
+                let bound = self
+                    .work
+                    .as_ref()
+                    .ok_or_else(|| err("virtual_unavailable"))?;
+                display::screens()
+                    .into_iter()
                     .find(|s| !s.primary && s.name == bound.name && s.b == bound.b)
                     .ok_or_else(|| err("display_changed"))?
             } else {
@@ -1044,6 +1061,54 @@ impl Session {
                 e
             })?);
         }
+        let background = flag(q, "background");
+        if background && (!many || q.get("output").is_some()) {
+            return Err(err("invalid_argument"));
+        }
+        let receipt = tasks::begin(self, h, steps.len(), background);
+        if background {
+            self.pending = Some(Plan {
+                h,
+                seen,
+                request: q.clone(),
+                paths: plan,
+            });
+            return Ok(receipt);
+        }
+        let result = self.run_actions(h, q, &seen, steps, &plan);
+        tasks::finish(&result);
+        result
+    }
+
+    pub fn drain_pending(&mut self) {
+        if let Some(Plan {
+            h,
+            seen,
+            request,
+            paths,
+        }) = self.pending.take()
+        {
+            let result = self.run_actions(
+                h,
+                &request,
+                &seen,
+                request["actions"].as_array().unwrap(),
+                &paths,
+            );
+            tasks::finish(&result);
+        }
+    }
+
+    fn run_actions(
+        &mut self,
+        h: H,
+        q: &V,
+        seen: &Seen,
+        steps: &[V],
+        plan: &[Vec<Vec<input::Pt>>],
+    ) -> R {
+        let cmd = text(q, "command");
+        let many = cmd == "sequence";
         let before = if q["after"] == "changed" || flag(q, "crop") {
             Some(self.surface.pixels(h, seen.b)?)
         } else {
@@ -1059,9 +1124,10 @@ impl Session {
             let mut attempted = false;
             let before = fg();
             let r: R = (|| {
+                tasks::boundary(&self.life)?;
                 let mut ms = num(s, "delay_ms");
                 while ms > 0 {
-                    self.life.guard()?;
+                    tasks::boundary(&self.life)?;
                     sleep(ms.min(15) as u64);
                     ms -= 15
                 }
@@ -1069,9 +1135,9 @@ impl Session {
                     && steps[i - 1]["action"] == "drag"
                     && matches!(text(s, "action"), "drag" | "click")
                 {
-                    self.settle_after_drag(h, &seen, &mut settle_budget)?;
+                    self.settle_after_drag(h, seen, &mut settle_budget)?;
                 } else {
-                    self.check(h, &seen)?;
+                    self.check(h, seen)?;
                 }
                 let modal_parent = if self.work.is_some()
                     && matches!(
@@ -1111,12 +1177,13 @@ impl Session {
                 let stamp = input::stamp();
                 self.pending_popup = None;
                 let paths = &plan[i];
-                let mut out = self.step(h, &seen, s, &paths[0], &mut attempted)?;
+                let mut out = self.step(h, seen, s, &paths[0], &mut attempted)?;
                 for (index, pts) in paths.iter().enumerate().skip(1) {
+                    tasks::boundary(&self.life)?;
                     let mut started = false;
                     let part = self
-                        .settle_after_drag(h, &seen, &mut settle_budget)
-                        .and_then(|_| self.step(h, &seen, s, pts, &mut started))
+                        .settle_after_drag(h, seen, &mut settle_budget)
+                        .and_then(|_| self.step(h, seen, s, pts, &mut started))
                         .map_err(|mut e| {
                             e["completed_subpaths"] = json!(index);
                             e["failed_subpath"] = json!(index + 1);
@@ -1170,6 +1237,7 @@ impl Session {
                     v["action"] = s["action"].clone();
                     let unknown = v["effect"] == "unknown";
                     results.push(v);
+                    tasks::advance(results.len());
                     if unknown && i + 1 < steps.len() {
                         error = Some(err("unverified"));
                         break;
@@ -1203,8 +1271,18 @@ impl Session {
         } else {
             results.pop().unwrap()
         };
-        if q.get("after").is_some() && !self.life.expired() {
-            self.feedback(h, q, &mut v, &seen.stack, before.as_ref())?
+        if q.get("after").is_some()
+            && !self.life.expired()
+            && !tasks::cancelled()
+            && let Err(e) = self.feedback(h, q, &mut v, &seen.stack, before.as_ref())
+        {
+            v["frame_unavailable"] = e["code"].clone();
+            if v["ok"] == true {
+                v["ok"] = json!(false);
+                for key in ["code", "error", "message"] {
+                    v[key] = e[key].clone();
+                }
+            }
         }
         if v["ok"] == false { Err(v) } else { Ok(v) }
     }
@@ -1327,7 +1405,14 @@ impl Session {
         self.targets.retain(|_, t| t.live());
         focus::track(&self.targets);
         match cmd {
-            "status" | "displays" | "peek" => return Ok(self.status()),
+            "status" | "displays" | "peek" => {
+                let mut v = self.status();
+                let task = tasks::last(&self.session);
+                if !task.is_null() {
+                    v["task"] = task;
+                }
+                return Ok(v);
+            }
             "windows" => return Ok(list(q)),
             "start" => return self.start(q, flag(q, "virtual")),
             #[cfg(feature = "hermes")]

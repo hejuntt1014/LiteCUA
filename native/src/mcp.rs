@@ -16,9 +16,11 @@ fn reply(id: V, v: V) {
 fn error(id: V, code: i32, msg: &str) {
     emit(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg}}))
 }
+#[derive(Clone)]
 struct Client {
     session: String,
     active: bool,
+    monitor: bool,
     work: bool,
 }
 impl Client {
@@ -39,6 +41,9 @@ impl Client {
         if v["ok"] == false { Err(v) } else { Ok(v) }
     }
     fn call(&mut self, name: &str, mut q: V) -> R {
+        if self.monitor && !matches!(name, "task" | "capture" | "status" | "windows") {
+            return Err(err("invalid_argument"));
+        }
         let schema = tools();
         let spec = schema["tools"]
             .as_array()
@@ -151,7 +156,36 @@ impl Client {
                 }
                 op.into()
             }
-            "act_sequence" => "sequence".into(),
+            "act_sequence" => {
+                // Stay within the desktop relay deadline even for a long batch.
+                // Short calls keep their synchronous result, including any final PNG.
+                if cfg!(feature = "hermes")
+                    && env::args().any(|a| a == "--relay")
+                    && !flag(&q, "background")
+                {
+                    q["background"] = json!(true);
+                    let accepted = self.send("sequence", q)?;
+                    let Some(task) = accepted["task_id"].as_str() else {
+                        return Ok(accepted);
+                    };
+                    let mut state = self.send(
+                        "task",
+                        json!({"task_id":task,"operation":"wait","wait_ms":11500}),
+                    )?;
+                    if let Some(mut result) = state.as_object_mut().and_then(|v| v.remove("result"))
+                    {
+                        if let Some(image) = state.get_mut("png") {
+                            result["png"] = image.take();
+                        }
+                        return Ok(result);
+                    }
+                    state["next"] = json!(
+                        "The batch is still running. Check task with this task_id. Do not resubmit the actions."
+                    );
+                    return Ok(state);
+                }
+                "sequence".into()
+            }
             "release" => {
                 if flag(&q, "primary") {
                     q["display"] = json!("primary")
@@ -163,6 +197,37 @@ impl Client {
         self.send(&op, q)
     }
 }
+fn respond(id: V, mut answer: V) {
+    let img = answer.as_object_mut().and_then(|o| o.remove("png"));
+    let mut content = vec![json!({"type":"text","text":answer.to_string()})];
+    if let Some(png) = img {
+        content.push(json!({"type":"image","mimeType":"image/png","data":png}));
+    }
+    reply(id, json!({"isError":answer["ok"]!=true,"content":content}));
+}
+fn announce(session: String, task_id: String, enabled: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let wait = json!({"session":session,"command":"task","task_id":task_id,"operation":"wait","wait_ms":10000});
+        while enabled.load(Ordering::Acquire) {
+            let Ok(v) = ipc::send(wait.clone()) else {
+                break;
+            };
+            if v["ok"] != true {
+                break;
+            }
+            if v.get("result").is_some() {
+                if enabled.load(Ordering::Acquire) {
+                    emit(
+                        json!({"jsonrpc":"2.0","method":"notifications/message","params":{
+                        "level":"info","logger":"litecua","data":{"task_id":task_id,"state":v["state"],
+                        "completed":v["completed"],"total":v["total"],"code":v["result"]["code"]}}}),
+                    )
+                }
+                break;
+            }
+        }
+    });
+}
 pub fn run() {
     let session = format!("mcp-{}", id());
     #[cfg(feature = "hermes")]
@@ -171,31 +236,53 @@ pub fn run() {
     let pending = Arc::new(Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
     let map = pending.clone();
     let label = session.clone();
+    let monitor = cfg!(feature = "hermes")
+        && env::var_os("LITE_CONTROL_SESSION").is_some()
+        && env::args().any(|a| a == "--monitor");
+    let client = Client {
+        session,
+        active: monitor,
+        work: env::var("LITE_CONTROL_MODE").as_deref() != Ok("main"),
+        monitor,
+    };
+    let state = Arc::new(Mutex::new(client.clone()));
+    let shared = state.clone();
+    let current = Arc::new(Mutex::new(None::<String>));
+    let in_flight = current.clone();
+    let logging = Arc::new(AtomicBool::new(true));
+    let notices = logging.clone();
     let thread = thread::spawn(move || {
-        let mut client = Client {
-            session,
-            work: true,
-            active: false,
-        };
+        let mut client = client;
         for (id, params, cancel) in rx {
-            if cancel.load(Ordering::Acquire) {
-                continue;
+            {
+                let mut active = in_flight.lock().unwrap();
+                if cancel.load(Ordering::Acquire) {
+                    map.lock().unwrap().remove(&id.to_string());
+                    continue;
+                }
+                *active = Some(id.to_string());
             }
-            let mut answer =
-                result(client.call(text(&params, "name"), params["arguments"].clone()));
+            let answer = result(client.call(text(&params, "name"), params["arguments"].clone()));
+            *in_flight.lock().unwrap() = None;
             map.lock().unwrap().remove(&id.to_string());
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) && !monitor {
                 let _ = client.call("finish", json!({}));
-                continue;
             }
-            let img = answer.as_object_mut().and_then(|o| o.remove("png"));
-            let mut content = vec![json!({"type":"text","text":answer.to_string()})];
-            if let Some(png) = img {
-                content.push(json!({"type":"image","mimeType":"image/png","data":png}))
+            *shared.lock().unwrap() = client.clone();
+            if !cancel.load(Ordering::Acquire) {
+                let notify = flag(&params["arguments"], "notify_on_complete")
+                    && !monitor
+                    && !env::args().any(|a| a == "--relay");
+                let task = answer["task_id"].as_str().map(str::to_owned);
+                respond(id, answer);
+                if notify && let Some(id) = task {
+                    announce(client.session.clone(), id, notices.clone());
+                }
             }
-            reply(id, json!({"isError":answer["ok"]!=true,"content":content}))
         }
-        let _ = client.call("finish", json!({}));
+        if !monitor {
+            let _ = client.call("finish", json!({}));
+        }
     });
     let mut init = false;
     for raw in io::stdin().lock().lines().map_while(Result::ok) {
@@ -212,9 +299,13 @@ pub fn run() {
         let method = text(&r, "method");
         if id.is_null() {
             if method == "notifications/cancelled" {
-                if let Some(c) = pending.lock().unwrap().get(&p["requestId"].to_string()) {
+                let key = p["requestId"].to_string();
+                let active = current.lock().unwrap();
+                if let Some(c) = pending.lock().unwrap().get(&key) {
                     c.store(true, Ordering::Release);
-                    ipc::interrupt(&label)
+                    if !monitor && active.as_ref() == Some(&key) {
+                        ipc::interrupt(&label)
+                    }
                 }
             }
             continue;
@@ -228,19 +319,47 @@ pub fn run() {
                 };
                 reply(
                     id,
-                    json!({"protocolVersion":version,"serverInfo":{"name":"litecua","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":false}}}),
+                    json!({"protocolVersion":version,"serverInfo":{"name":"litecua","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{"listChanged":false},"logging":{}}}),
                 )
             }
             "ping" => reply(id, json!({})),
             _ if !init => error(id, -32002, "Initialize first"),
+            "logging/setLevel" => {
+                logging.store(
+                    matches!(text(p, "level"), "debug" | "info"),
+                    Ordering::Release,
+                );
+                reply(id, json!({}));
+            }
             "tools/list" => reply(id, tools()),
             "tools/call" => {
                 let mut lock = pending.lock().unwrap();
                 let cancel = Arc::new(AtomicBool::new(false));
-                if lock.contains_key(&id.to_string())
-                    || tx
-                        .try_send((id.clone(), p.clone(), cancel.clone()))
-                        .is_err()
+                if lock.len() >= 32 || lock.contains_key(&id.to_string()) {
+                    error(id, -32600, "Duplicate or busy");
+                    continue;
+                }
+                // Read/monitor calls never own the input session or finish it on cancellation.
+                let mut reader = state.lock().unwrap().clone();
+                if reader.active
+                    && matches!(text(p, "name"), "task" | "status" | "windows" | "capture")
+                {
+                    lock.insert(id.to_string(), cancel.clone());
+                    let replies = pending.clone();
+                    let params = p.clone();
+                    thread::spawn(move || {
+                        let answer =
+                            result(reader.call(text(&params, "name"), params["arguments"].clone()));
+                        replies.lock().unwrap().remove(&id.to_string());
+                        if !cancel.load(Ordering::Acquire) {
+                            respond(id, answer);
+                        }
+                    });
+                    continue;
+                }
+                if tx
+                    .try_send((id.clone(), p.clone(), cancel.clone()))
+                    .is_err()
                 {
                     error(id, -32600, "Duplicate or busy");
                     continue;
@@ -250,10 +369,13 @@ pub fn run() {
             _ => error(id, -32601, "Method not found"),
         }
     }
+    logging.store(false, Ordering::Release);
     for c in pending.lock().unwrap().values() {
         c.store(true, Ordering::Release)
     }
-    ipc::interrupt(&label);
+    if !monitor {
+        ipc::interrupt(&label);
+    }
     drop(tx);
     let _ = thread.join();
 }

@@ -290,12 +290,18 @@ fn watch(a: &[String]) {
                 .into_iter()
                 .find(|s| s.name == id && !s.primary)
             {
-                hud::watch(screen);
+                hud::watch(Some(screen));
                 println!("preview ready");
                 shown = true
             }
         }
-        if shown && (v["running"] == false || v["code"] == "workspace_busy") {
+        if shown && v["code"] == "workspace_busy" {
+            // Stop displaying the other owner's desktop, but keep watching
+            // for this session to reacquire it.
+            hud::watch(None);
+            shown = false;
+        }
+        if shown && v["running"] == false {
             return;
         }
         sleep(370);
