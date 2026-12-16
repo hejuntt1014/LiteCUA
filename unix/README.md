@@ -33,7 +33,8 @@ The binary is `target/release/lite-control`.
 ```bash
 lite-control display open|close|env [--shell]   # work screen (Linux Xvfb / macOS virtual display)
 lite-control launch PROGRAM ARGS...             # start an app on the work screen
-lite-control frame [MAX] [OUT.png]              # current work-screen or target frame for a preview
+lite-control frame [MAX] [OUT.png]              # current work-screen or target frame for a preview, plus status
+lite-control peek                               # status only (pause/stop state, work display, target windows)
 lite-control control stop|pause|resume          # user stop / pause for the agent
 lite-control windows | status | stop
 ```
@@ -43,6 +44,9 @@ lite-control windows | status | stop
 - `LITECUA_WORK_SIZE` work screen size, default `1440x900`.
 - `LITECUA_WORK_WM` window manager on the Linux work screen (openbox, xfwm4, metacity, fluxbox, twm; first found is used). `none` runs without one.
 - `LITECUA_ALLOW_XWAYLAND=1` allow `main` mode in a Wayland session (X11 apps only).
+- `LITECUA_HOST_DISPLAY` / `LITECUA_HOST_XAUTHORITY` the user's own display, when the caller has pointed `DISPLAY` at the work screen (Hermes Lite does this in work mode).
+
+Clicks on Linux leave 30 ms between press and release, because toolkits that read input once per frame (GPUI, Electron) drop a press and release that arrive together.
 
 ## Permissions
 

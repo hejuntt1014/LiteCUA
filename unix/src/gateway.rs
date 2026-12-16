@@ -53,6 +53,10 @@ pub fn run(a: &[String]) {
     };
     let verb = rest.first().map(|s| s.as_str()).unwrap_or("");
     let r = match verb {
+        "--version" | "version" => {
+            println!("cua-driver {} (litecua-unix)", env!("CARGO_PKG_VERSION"));
+            return;
+        }
         "serve" => return endpoint(&name),
         "mcp" => return rpc(&name),
         "list-tools" | "tools" => Ok(serde_json::from_str(TOOLS).unwrap_or(V::Null)),
@@ -93,16 +97,6 @@ pub fn wrap(r: R) -> V {
         }
     }
     v
-}
-
-fn owner_alive() -> bool {
-    match env::var("HERMES_LITE_OWNER").ok().and_then(|s| s.parse::<i32>().ok()) {
-        Some(pid) if pid > 0 => {
-            let r = unsafe { libc::kill(pid, 0) };
-            r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-        }
-        _ => true,
-    }
 }
 
 fn endpoint(name: &str) {

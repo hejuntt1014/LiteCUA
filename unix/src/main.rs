@@ -22,7 +22,8 @@ const HELP: &str = "lite-control (LiteCUA for Linux and macOS)
   lite-control status | stop | version
   lite-control display open|close|env      the work screen
   lite-control launch PROGRAM [ARGS…]      start a program on the work screen
-  lite-control frame [MAX] [OUT.png]       one preview frame
+  lite-control frame [MAX] [OUT.png]       one preview frame and the control state
+  lite-control peek                        the control state only
   lite-control control stop|pause|resume   what the preview buttons send
   lite-control --lite-watch SESSION preview|quiet
 ";
@@ -39,6 +40,7 @@ fn main() {
         "" | "help" | "--help" | "-h" => print!("{HELP}"),
         "version" | "--version" | "-V" => println!("lite-control {}", env!("CARGO_PKG_VERSION")),
         "status" => emit(&result(worker::send(&json!({"tool":"$status"})))),
+        "peek" => emit(&result(worker::send(&json!({"tool":"$peek"})))),
         "stop" => emit(&result(stop_worker())),
         "display" => {
             let action = a.get(1).map(String::as_str).unwrap_or("env");
@@ -59,7 +61,7 @@ fn main() {
         }
         "frame" => {
             let max = a.get(1).and_then(|m| m.parse::<u32>().ok()).unwrap_or(960);
-            let r = result(worker::send(&json!({"tool":"$frame","max":max})));
+            let r = result(worker::send(&json!({"tool":"$frame","max":max,"with_status":true})));
             if let (Some(out), Some(png)) = (a.get(2), r["png_b64"].as_str()) {
                 use base64::Engine as _;
                 match base64::engine::general_purpose::STANDARD.decode(png) {
@@ -67,7 +69,8 @@ fn main() {
                         if let Err(e) = std::fs::write(out, bytes) {
                             return finish(sys(e));
                         }
-                        return finish(json!({"ok":true,"path":out,"width":r["width"],"height":r["height"]}));
+                        return finish(json!({"ok":true,"path":out,"width":r["width"],"height":r["height"],
+                            "mark":r["mark"],"source":r["source"],"status":r["status"]}));
                     }
                     Err(e) => return finish(sys(e)),
                 }

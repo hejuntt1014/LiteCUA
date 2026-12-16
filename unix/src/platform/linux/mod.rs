@@ -322,7 +322,11 @@ fn pointer_xtest(conn: &RustConnection, root: u32, px0: i32, py0: i32, p: &Point
         Pointer::Move => {}
         Pointer::Click { button, count } => {
             for i in 0..*count {
+                // Toolkits that track press state per frame (GPUI, Electron)
+                // drop a press and release that arrive in one batch.
                 btn(button_code(*button), true)?;
+                conn.sync().map_err(serr)?;
+                sleep_ms(30);
                 btn(button_code(*button), false)?;
                 conn.sync().map_err(serr)?;
                 if i + 1 < *count {

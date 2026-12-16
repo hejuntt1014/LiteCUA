@@ -102,3 +102,14 @@ impl Rect {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
 }
+
+/// Whether the Hermes Lite process that started this engine is still running.
+pub fn owner_alive() -> bool {
+    match std::env::var("HERMES_LITE_OWNER").ok().and_then(|s| s.parse::<i32>().ok()) {
+        Some(pid) if pid > 0 => {
+            let r = unsafe { libc::kill(pid, 0) };
+            r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        }
+        _ => true,
+    }
+}

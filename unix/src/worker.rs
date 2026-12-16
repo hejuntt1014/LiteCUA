@@ -103,7 +103,14 @@ impl State {
         match tool {
             "$status" => return self.status(),
             "$peek" => return self.peek(),
-            "$frame" => return result(self.frame(q)),
+            "$frame" => {
+                // The preview polls one call per tick: the frame and the state.
+                let mut r = result(self.frame(q));
+                if q["with_status"] == true {
+                    r["status"] = self.peek();
+                }
+                return r;
+            }
             "$control" => return result(self.control(text(q, "action"))),
             "$work" => return result(self.work(q)),
             "$launch" => return result(self.launch(q)),
@@ -649,7 +656,8 @@ pub fn run() {
         std::thread::spawn(move || loop {
             sleep_ms(15_000);
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.idle_for() > Duration::from_secs(30 * 60) && !s.work_active() {
+            // Lite gone: give windows back and close the work screen with it.
+            if !owner_alive() || s.idle_for() > Duration::from_secs(30 * 60) && !s.work_active() {
                 s.shutdown();
                 let _ = std::fs::remove_file(ipc::worker_path());
                 std::process::exit(0);
@@ -684,6 +692,13 @@ pub fn spawn() -> R<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    // A shell bound to the work screen points DISPLAY at it. The worker must
+    // still treat the user's own display as the main screen.
+    for (host, key) in [("LITECUA_HOST_DISPLAY", "DISPLAY"), ("LITECUA_HOST_XAUTHORITY", "XAUTHORITY")] {
+        if let Some(v) = std::env::var_os(host).filter(|v| !v.is_empty()) {
+            cmd.env(key, v);
+        }
+    }
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(|| {
