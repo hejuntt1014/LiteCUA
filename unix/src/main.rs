@@ -40,7 +40,10 @@ fn main() {
         "" | "help" | "--help" | "-h" => print!("{HELP}"),
         "version" | "--version" | "-V" => println!("lite-control {}", env!("CARGO_PKG_VERSION")),
         "status" => emit(&result(worker::send(&json!({"tool":"$status"})))),
-        "peek" => emit(&result(worker::send(&json!({"tool":"$peek"})))),
+        "peek" => emit(&match worker::send_existing(&json!({"tool":"$peek"})) {
+            Some(r) => result(r),
+            None => worker::idle_status(),
+        }),
         "stop" => emit(&result(stop_worker())),
         "display" => {
             let action = a.get(1).map(String::as_str).unwrap_or("env");
@@ -61,7 +64,11 @@ fn main() {
         }
         "frame" => {
             let max = a.get(1).and_then(|m| m.parse::<u32>().ok()).unwrap_or(960);
-            let r = result(worker::send(&json!({"tool":"$frame","max":max,"with_status":true})));
+            let Some(r) = worker::send_existing(&json!({"tool":"$frame","max":max,"with_status":true})) else {
+                return finish(json!({"ok":false,"error":"not_running","message":"LiteCUA is not running.",
+                    "status":worker::idle_status()}));
+            };
+            let r = result(r);
             if let (Some(out), Some(png)) = (a.get(2), r["png_b64"].as_str()) {
                 use base64::Engine as _;
                 match base64::engine::general_purpose::STANDARD.decode(png) {

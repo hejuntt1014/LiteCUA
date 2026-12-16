@@ -685,6 +685,18 @@ pub fn send(q: &V) -> R {
     ipc::request(&path, q, Duration::from_secs(120))
 }
 
+/// Ask a running worker; `None` when none is running. Read-only verbs use
+/// this so a preview that keeps polling does not bring a stopped engine back.
+pub fn send_existing(q: &V) -> Option<R> {
+    let path = ipc::worker_path();
+    ipc::alive(&path).then(|| ipc::request(&path, q, Duration::from_secs(120)))
+}
+
+/// Status when no worker is running.
+pub fn idle_status() -> V {
+    json!({"ok":true,"running":false,"paused":false,"stopped":false,"display_active":false,"windows":[]})
+}
+
 pub fn spawn() -> R<()> {
     let exe = std::env::current_exe().map_err(sys)?;
     let mut cmd = std::process::Command::new(exe);
