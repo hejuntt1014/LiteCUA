@@ -31,6 +31,21 @@ impl Image {
         img
     }
 
+    /// A rectangle of the image, clamped to its bounds.
+    #[allow(dead_code)]
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Image {
+        let x = x.min(self.w);
+        let y = y.min(self.h);
+        let w = w.min(self.w - x).max(1);
+        let h = h.min(self.h - y).max(1);
+        let mut out = Image::new(w, h);
+        for row in 0..h as usize {
+            let src = ((y as usize + row) * self.w as usize + x as usize) * 4;
+            out.rgba[row * w as usize * 4..][..w as usize * 4].copy_from_slice(&self.rgba[src..src + w as usize * 4]);
+        }
+        out
+    }
+
     /// Area-average resize. Upscaling falls back to nearest sampling.
     pub fn resize(&self, w: u32, h: u32) -> Image {
         if w == self.w && h == self.h {

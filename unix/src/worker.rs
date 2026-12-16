@@ -3,13 +3,13 @@
 use crate::{
     img::fit_size,
     ipc,
-    platform::{self, Button, Delivery, Element, Outcome, Platform, Pointer, Screen},
+    platform::{self, Button, Delivery, Element, Mods, Outcome, Platform, Pointer, Screen},
     util::*,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value as V, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -53,6 +53,8 @@ struct Token {
 
 struct Frame {
     channel: String,
+    /// The chat (LITE_CONTROL_SESSION) that took it.
+    owner: String,
     #[allow(dead_code)]
     revision: String,
     area: Rect,
@@ -71,11 +73,13 @@ struct Mark {
 pub struct State {
     platform: Box<dyn Platform>,
     channels: HashMap<String, Channel>,
-    frames: HashMap<u64, Frame>,
+    /// The latest observation of each window, per gateway channel.
+    frames: HashMap<(String, u64), Frame>,
     owner: String,
     policy: Policy,
     paused: bool,
-    stopped: Option<String>,
+    /// Chats the user stopped. Each stays stopped until Lite resumes it.
+    stopped: HashSet<String>,
     targets: Vec<u64>,
     mark: Option<Mark>,
     last_request: Instant,
@@ -93,7 +97,7 @@ impl State {
             owner: String::new(),
             policy: Policy::Smart,
             paused: false,
-            stopped: None,
+            stopped: HashSet::new(),
             targets: vec![],
             mark: None,
             last_request: Instant::now(),
@@ -102,10 +106,11 @@ impl State {
     }
 
     pub fn handle(&mut self, q: &V) -> V {
-        self.last_request = Instant::now();
         let tool = text(q, "tool");
         if !matches!(tool, "$status" | "$peek" | "$frame") {
-            // Used again after a stop.
+            // Used again after a stop. The preview's polling is not use, so it
+            // neither keeps an idle engine alive nor cancels a stop.
+            self.last_request = Instant::now();
             self.lingering = false;
         }
         match tool {
@@ -119,7 +124,7 @@ impl State {
                 }
                 return r;
             }
-            "$control" => return result(self.control(text(q, "action"))),
+            "$control" => return result(self.control(text(q, "action"), text(q, "session"))),
             "$work" => return result(self.work(q)),
             "$launch" => return result(self.launch(q)),
             "$windows" => return result(self.list_windows(&q["args"], "list_windows", Policy::Main)),
@@ -203,7 +208,7 @@ impl State {
     fn status(&mut self) -> V {
         json!({"ok":true,"backend":"lite","engine":"litecua-unix","version":env!("CARGO_PKG_VERSION"),
             "platform":self.platform.name(),"running":true,"policy":self.policy.label(),
-            "paused":self.paused,"stopped":self.stopped.is_some(),"work_screen":self.platform.work_active(),
+            "paused":self.paused,"stopped":!self.stopped.is_empty(),"work_screen":self.platform.work_active(),
             "capabilities":self.platform.describe()})
     }
 
@@ -218,8 +223,9 @@ impl State {
         let mark = self.mark.as_ref().filter(|m| m.at.elapsed() < Duration::from_secs(3)).map(
             |m| json!({"kind":m.kind,"x":m.x,"y":m.y,"age_ms":m.at.elapsed().as_millis() as u64}),
         );
-        json!({"ok":true,"running":!self.owner.is_empty() && self.stopped.is_none(),"session":self.owner,
-            "policy":self.policy.label(),"paused":self.paused,"stopped":self.stopped.is_some(),
+        let stopped = self.stopped.contains(&self.owner);
+        json!({"ok":true,"running":!self.owner.is_empty() && !stopped,"session":self.owner,
+            "policy":self.policy.label(),"paused":self.paused,"stopped":stopped,
             "display_active":self.platform.work_active(),"work":self.platform.describe()["work_screen"],
             "windows":rows,"mark":mark})
     }
@@ -245,12 +251,15 @@ impl State {
             "source":if self.platform.work_active(){"work_screen"}else{"window"}}))
     }
 
-    fn control(&mut self, action: &str) -> R {
+    /// The preview and Lite's stop controls. `session` names the chat; without
+    /// it the stop applies to the chat that used the engine last.
+    fn control(&mut self, action: &str, session: &str) -> R {
+        let session = if session.is_empty() { self.owner.clone() } else { session.to_owned() };
         match action {
             "stop" => {
-                self.stopped = Some(self.owner.clone());
+                self.stopped.insert(session.clone());
                 self.paused = false;
-                self.frames.clear();
+                self.frames.retain(|_, f| f.owner != session);
                 self.platform.unpark_all();
                 self.platform.release_devices();
                 self.targets.clear();
@@ -258,12 +267,12 @@ impl State {
             "pause" => self.paused = true,
             "resume" => {
                 self.paused = false;
-                self.stopped = None
+                self.stopped.remove(&session);
             }
             "close_display" => self.close_work(false)?,
             _ => return Err(err("invalid_action")),
         }
-        Ok(json!({"ok":true,"paused":self.paused,"stopped":self.stopped.is_some(),"display_active":self.platform.work_active()}))
+        Ok(json!({"ok":true,"paused":self.paused,"stopped":self.stopped.contains(&session),"display_active":self.platform.work_active()}))
     }
 
     fn work(&mut self, q: &V) -> R {
@@ -346,14 +355,9 @@ impl State {
         let policy = Policy::parse(text(q, "policy"));
         let key = Self::channel_key(q)?;
 
-        if !label.is_empty() && label != self.owner {
-            // A new turn. A stop belongs to the turn that was stopped.
-            if self.stopped.as_deref().is_some_and(|s| s != label) {
-                self.stopped = None;
-            }
+        if !label.is_empty() {
+            // Chats share the engine; each keeps its own observations and stop.
             self.owner = label.clone();
-            self.frames.clear();
-            self.targets.clear();
         }
         self.policy = policy;
 
@@ -367,7 +371,7 @@ impl State {
             }
             "end_session" => {
                 self.channels.remove(&key);
-                self.frames.retain(|_, f| f.channel != key);
+                self.frames.retain(|(k, _), _| *k != key);
                 return Ok(json!({"ok":true,"active":false,"session":text(a,"session")}));
             }
             "get_session" => {
@@ -403,7 +407,7 @@ impl State {
         let max_default = channel.max;
         let cursor = channel.cursor;
 
-        if self.stopped.is_some() {
+        if self.stopped.contains(&label) {
             return Err(err("user_stopped"));
         }
         if self.paused {
@@ -422,7 +426,7 @@ impl State {
         }
 
         if tool == "get_desktop_state" {
-            let work = policy == Policy::Work || (policy == Policy::Smart && self.platform.work_active());
+            let work = policy == Policy::Work || (policy == Policy::Smart && self.platform.work_active() && self.platform.can_park());
             if work {
                 self.platform.work_open()?;
             }
@@ -436,7 +440,7 @@ impl State {
         let pid = num(a, "pid") as u32;
         let mut id = num(a, "window_id") as u64;
         if id == 0 && matches!(tool, "scroll" | "bring_to_front") {
-            let ids: Vec<u64> = self.frames.iter().filter(|(_, f)| f.channel == key).map(|(k, _)| *k).collect();
+            let ids: Vec<u64> = self.frames.keys().filter(|(k, _)| *k == key).map(|(_, w)| *w).collect();
             for w in ids {
                 if self.platform.window(w).is_ok_and(|i| i.pid == pid) {
                     id = w;
@@ -456,13 +460,16 @@ impl State {
             if w.screen == Screen::Work {
                 return Err(err("work_screen_only"));
             }
-            self.platform.raise(&w)?;
-            return Ok(json!({"ok":true,"window_id":id,"effect":"verified","verified":true,"backend":"lite"}));
+            self.platform.ready(&w)?;
+            let front = self.platform.raise(&w)?;
+            return Ok(json!({"ok":true,"window_id":id,"effect":if front{"verified"}else{"unverified"},"verified":front,"backend":"lite",
+                "message":if front{"The window is frontmost."}else{"Asked the window manager to raise the window; it did not confirm."}}));
         }
 
         if tool == "get_window_state" {
-            self.frames.remove(&id);
-            if matches!(policy, Policy::Work | Policy::Smart) && w.screen == Screen::Main {
+            self.frames.remove(&(key.clone(), id));
+            let parks = policy == Policy::Work || (policy == Policy::Smart && self.platform.can_park());
+            if parks && w.screen == Screen::Main {
                 let parked = self.platform.work_open().and_then(|_| self.platform.park(id));
                 match parked {
                     Ok(()) => w = self.platform.window(id)?,
@@ -477,7 +484,8 @@ impl State {
                 self.targets.push(id);
             }
             let pixels = a["include_screenshot"] != false;
-            let want_tree = a["include_accessibility_tree"].as_bool().unwrap_or(true);
+            // As on Windows: the tree comes with a screenshot only when asked for.
+            let want_tree = a["include_accessibility_tree"].as_bool().unwrap_or(!pixels || has(a, "tree_format"));
             let img = self.platform.capture_window(id)?;
             let (sw, sh) = fit_size(img.w, img.h, max as u32);
             let png = if pixels { Some(B64.encode(img.resize(sw, sh).png()?)) } else { None };
@@ -485,9 +493,19 @@ impl State {
             let mut tokens = vec![];
             let mut elements = vec![];
             let mut md = w.title.clone();
+            let mut warning = None;
             if want_tree {
                 let limit = a["max_elements"].as_u64().unwrap_or(250).clamp(1, 512) as usize;
-                let list = self.platform.elements(&w, limit).unwrap_or_default();
+                let list = match self.platform.elements(&w, limit) {
+                    Ok(list) => list,
+                    Err(e) => {
+                        warning = Some(format!(
+                            "Accessibility tree unavailable ({}); use screenshot coordinates.",
+                            e["message"].as_str().or(e["error"].as_str()).unwrap_or("error")
+                        ));
+                        vec![]
+                    }
+                };
                 let fx = sw as f64 / w.bounds.w.max(1) as f64;
                 let fy = sh as f64 / w.bounds.h.max(1) as f64;
                 for (i, e) in list.into_iter().enumerate() {
@@ -500,24 +518,42 @@ impl State {
                     tokens.push(Token { token, x: f.x as f64 + f.w as f64 / 2., y: f.y as f64 + f.h as f64 / 2., element: Some(e) });
                 }
             }
-            self.frames.insert(id, Frame { channel: key, revision: revision.clone(), area: w.bounds, size: (sw, sh), tokens });
-            return Ok(json!({"ok":true,"backend":"lite","pid":pid,"window_id":id,"window_title":w.title,"capture_id":revision,
+            self.frames.insert((key.clone(), id), Frame { channel: key, owner: label.clone(), revision: revision.clone(), area: w.bounds, size: (sw, sh), tokens });
+            let mut r = json!({"ok":true,"backend":"lite","pid":pid,"window_id":id,"window_title":w.title,"capture_id":revision,
                 "app_name":w.app,"window_bounds":w.bounds.json(),"screen":if w.screen==Screen::Work{"work"}else{"main"},
                 "screenshot_width":sw,"screenshot_height":sh,"screenshot_mime_type":"image/png","screenshot_png_b64":png,
-                "elements":elements,"element_count":elements.len(),"tree_markdown":if want_tree{Some(md)}else{None}}));
+                "elements":elements,"element_count":elements.len(),"tree_markdown":if want_tree{Some(md)}else{None}});
+            if let Some(w) = warning {
+                r["warning"] = json!(w);
+            }
+            return Ok(r);
         }
 
         let frame = self
             .frames
-            .get(&id)
+            .get(&(key.clone(), id))
             .filter(|f| f.channel == key && f.area.w == w.bounds.w && f.area.h == w.bounds.h)
             .ok_or_else(|| err("stale_observation"))?;
         if policy == Policy::Work && w.screen != Screen::Work {
             return Err(err("not_on_work_screen"));
         }
-        let token = |k: &str| frame.tokens.iter().find(|t| t.token.as_str() == text(a, k)).ok_or_else(|| err("stale_element"));
+        self.platform.ready(&w)?;
+        // An element is named by its token, or by its index in the latest snapshot.
+        let token = |k: &str| {
+            let v = &a[k];
+            let want = match v {
+                V::Number(n) => format!("s{}:{}", frame.revision, n.as_u64().ok_or_else(|| err("stale_element"))?),
+                V::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => format!("s{}:{s}", frame.revision),
+                _ => text(a, k).to_owned(),
+            };
+            frame.tokens.iter().find(|t| t.token == want).ok_or_else(|| err("stale_element"))
+        };
         let point = |prefix: &str| -> R<(f64, f64)> {
-            let tk = if prefix.is_empty() { "element_token".to_string() } else { format!("{prefix}element") };
+            let tk = if prefix.is_empty() {
+                if has(a, "element_token") { "element_token".to_string() } else { "element_index".to_string() }
+            } else {
+                format!("{prefix}element")
+            };
             if has(a, &tk) {
                 let t = token(&tk)?;
                 return Ok((t.x, t.y));
@@ -530,10 +566,14 @@ impl State {
             if !(0. ..frame.size.0 as f64).contains(&x) || !(0. ..frame.size.1 as f64).contains(&y) {
                 return Err(err("outside_window"));
             }
-            Ok(((x + 0.5) * frame.area.w as f64 / frame.size.0 as f64, (y + 0.5) * frame.area.h as f64 / frame.size.1 as f64))
+            // The centre of the screenshot pixel, rounded down as on Windows, so
+            // a 1:1 screenshot maps x to x.
+            let map = |v: f64, area: i32, size: u32| ((2. * v.floor() + 1.) * area as f64 / (2. * size as f64)).floor();
+            Ok((map(x, frame.area.w, frame.size.0), map(y, frame.area.h, frame.size.1)))
         };
-        if has(a, "element_index") {
-            return Err(err("stale_element"));
+        let mods = Mods::parse(&a["modifier"])?;
+        if !mods.is_empty() && !matches!(tool, "click" | "double_click" | "right_click" | "middle_click" | "scroll" | "drag") {
+            return Err(err("unsupported_modifiers"));
         }
         let delivery = if front { Delivery::Foreground } else { Delivery::Background };
         if delivery == Delivery::Foreground && w.screen == Screen::Work {
@@ -552,7 +592,13 @@ impl State {
             "click" | "double_click" | "right_click" | "middle_click" | "move_cursor" => {
                 let (x, y) = point("")?;
                 // A background click on an element that can be pressed uses the element.
-                let element = if has(a, "element_token") { token("element_token")?.element.clone() } else { None };
+                let element = if has(a, "element_token") {
+                    token("element_token")?.element.clone()
+                } else if has(a, "element_index") {
+                    token("element_index")?.element.clone()
+                } else {
+                    None
+                };
                 let b = match tool {
                     "right_click" => Button::Right,
                     "middle_click" => Button::Middle,
@@ -564,13 +610,13 @@ impl State {
                     _ => Pointer::Click { button: b, count: 1 },
                 };
                 mark_at = Some((if tool == "move_cursor" { "move" } else { "click" }, x, y));
-                match element.filter(|e| tool == "click" && b == Button::Left && !front && e.actions.iter().any(|a| a == "AXPress")) {
-                    Some(e) => self.platform.press(&w, &e).or_else(|_| self.platform.pointer(&w, x, y, &p, delivery))?,
-                    None => self.platform.pointer(&w, x, y, &p, delivery)?,
+                match element.filter(|e| tool == "click" && b == Button::Left && !front && mods.is_empty() && e.actions.iter().any(|a| a == "AXPress" || a == "press")) {
+                    Some(e) => self.platform.press(&w, &e).or_else(|_| self.platform.pointer(&w, x, y, &p, mods, delivery))?,
+                    None => self.platform.pointer(&w, x, y, &p, mods, delivery)?,
                 }
             }
             "scroll" => {
-                let (x, y) = if !has(a, "x") && !has(a, "element_token") {
+                let (x, y) = if !has(a, "x") && !has(a, "element_token") && !has(a, "element_index") {
                     (frame.area.w as f64 / 2., frame.area.h as f64 / 2.)
                 } else {
                     point("")?
@@ -584,7 +630,7 @@ impl State {
                     _ => return Err(err("invalid_direction")),
                 };
                 mark_at = Some(("scroll", x, y));
-                self.platform.pointer(&w, x, y, &Pointer::Scroll { dx, dy }, delivery)?
+                self.platform.pointer(&w, x, y, &Pointer::Scroll { dx, dy }, mods, delivery)?
             }
             "drag" => {
                 let points = if let Some(path) = a["path"].as_str() {
@@ -598,7 +644,7 @@ impl State {
                     return Err(err("invalid_path"));
                 }
                 mark_at = Some(("drag", points[points.len() - 1].0, points[points.len() - 1].1));
-                self.platform.pointer(&w, points[0].0, points[0].1, &Pointer::Drag { points: points.clone(), button: button(text(a, "button"))? }, delivery)?
+                self.platform.pointer(&w, points[0].0, points[0].1, &Pointer::Drag { points: points.clone(), button: button(text(a, "button"))? }, mods, delivery)?
             }
             "type_text" => {
                 let t = a["text"].as_str().ok_or_else(|| err("invalid_text"))?;
@@ -611,7 +657,7 @@ impl State {
                 let keys: Vec<String> = if tool == "hotkey" {
                     a["keys"].as_array().ok_or_else(|| err("invalid_key"))?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
                 } else {
-                    text(a, "key").split('+').map(str::to_owned).collect()
+                    split_chord(text(a, "key"))
                 };
                 if keys.is_empty() || keys.iter().any(|k| k.is_empty()) {
                     return Err(err("invalid_key"));
@@ -619,7 +665,7 @@ impl State {
                 self.platform.key(&w, &keys, delivery)?
             }
             "set_value" => {
-                let t = token("element_token")?;
+                let t = token(if has(a, "element_token") { "element_token" } else { "element_index" })?;
                 let e = t.element.clone().ok_or_else(|| err("invalid_value"))?;
                 let v = a["value"].as_str().ok_or_else(|| err("invalid_value"))?;
                 self.platform.set_value(&w, &e, v)?
@@ -631,10 +677,8 @@ impl State {
         if let Some((kind, x, y)) = mark_at.filter(|_| cursor) {
             self.mark = Some(Mark { kind, x: w.bounds.x + x.round() as i32, y: w.bounds.y + y.round() as i32, at: Instant::now() });
         }
-        if let Some(f) = self.frames.get_mut(&id) {
-            // Geometry stays valid for click + type sequences; element tokens are spent.
-            f.tokens.clear();
-        }
+        // Tokens stay valid until the window is observed again, as with cua:
+        // the model may click several elements from one snapshot.
         Ok(json!({"ok":true,"backend":"lite","action":tool,"path":out.route,"effect":if out.verified{"verified"}else{"unverified"},
             "verified":out.verified,"pointer_mode":"independent",
             "message":if out.verified{"Control state verified."}else{"Input dispatched. Check the result before repeating."}}))
@@ -667,6 +711,32 @@ impl State {
         }
         Ok(if tool == "list_apps" { json!({"ok":true,"apps":rows}) } else { json!({"ok":true,"windows":rows}) })
     }
+}
+
+/// "ctrl+shift+a" into names. A "+" key is written "ctrl++" or "+".
+pub fn split_chord(s: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = s;
+    while !rest.is_empty() {
+        match rest.find('+') {
+            Some(0) => {
+                out.push("+".to_owned());
+                rest = rest[1..].strip_prefix('+').unwrap_or(&rest[1..]);
+            }
+            Some(i) => {
+                out.push(rest[..i].to_owned());
+                rest = &rest[i + 1..];
+                if rest.is_empty() {
+                    out.push(String::new());
+                }
+            }
+            None => {
+                out.push(rest.to_owned());
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// SVG-like path: M x y L x y ... (also accepts commas and implicit L).

@@ -5,6 +5,7 @@
 //! Hermes Desktop Lite can hand it to Hermes in place of the official driver.
 //! The behaviour follows trycua/cua's cua-driver (MIT, Copyright (c) 2025
 //! Cua AI, Inc.), rewritten for LiteCUA's engine.
+mod escape;
 mod gateway;
 mod img;
 mod ipc;
@@ -26,7 +27,14 @@ const HELP: &str = "lite-control (LiteCUA for Linux and macOS)
   lite-control launch PROGRAM [ARGS…]      start a program on the work screen
   lite-control frame [MAX] [OUT.png]       one preview frame and the control state
   lite-control peek                        the control state only
-  lite-control control stop|pause|resume   what the preview buttons send
+  lite-control control stop|pause|resume [SESSION]
+                                           what the preview buttons send; SESSION is
+                                           the chat (LITE_CONTROL_SESSION), default the
+                                           chat that used the engine last
+  lite-control watch-escape                exit once Esc is pressed on the real keyboard
+                                           (keys the agent sends do not count)
+  lite-control permissions [--request]     macOS Accessibility, Screen Recording and
+                                           Input Monitoring; --request shows the prompts
   lite-control --lite-watch SESSION preview|quiet
 ";
 
@@ -76,7 +84,7 @@ fn main() {
                 use base64::Engine as _;
                 match base64::engine::general_purpose::STANDARD.decode(png) {
                     Ok(bytes) => {
-                        if let Err(e) = std::fs::write(out, bytes) {
+                        if let Err(e) = write_private(out, &bytes) {
                             return finish(sys(e));
                         }
                         return finish(json!({"ok":true,"path":out,"width":r["width"],"height":r["height"],
@@ -87,8 +95,14 @@ fn main() {
             }
             finish(r)
         }
-        "control" => finish(result(worker::send(&json!({"tool":"$control","action":a.get(1).map(String::as_str).unwrap_or("")})))),
+        "control" => finish(result(worker::send(&json!({"tool":"$control","action":a.get(1).map(String::as_str).unwrap_or(""),
+            "session":a.get(2).map(String::as_str).unwrap_or("")})))),
         "windows" => finish(result(worker::send(&json!({"tool":"$windows","args":{}})))),
+        "permissions" => finish(platform::permissions(a.iter().any(|x| x == "--request"))),
+        "watch-escape" => finish(match escape::wait() {
+            Ok(()) => json!({"ok":true,"key":"escape"}),
+            Err(e) => e,
+        }),
         _ => finish(err("unknown_command")),
     }
 }
@@ -107,6 +121,20 @@ fn finish(v: serde_json::Value) {
     if failed {
         std::process::exit(1)
     }
+}
+
+/// Write a file without following a planted link: a fresh file only this
+/// user can read, renamed over the target (rename replaces a link itself).
+fn write_private(out: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let tmp = format!("{out}.{}.tmp", std::process::id());
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    f.write_all(bytes)?;
+    drop(f);
+    std::fs::rename(&tmp, out).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 fn shell_quote(s: &str) -> String {

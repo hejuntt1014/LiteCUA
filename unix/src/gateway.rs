@@ -206,7 +206,11 @@ fn rpc(name: &str) {
                 }
                 json!({"isError":r["ok"]==false,"structuredContent":r,"content":content})
             }
-            _ => json!({}),
+            "ping" => json!({}),
+            m => {
+                emit(&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("Method not found: {m}")}}));
+                continue;
+            }
         };
         emit(&json!({"jsonrpc":"2.0","id":id,"result":out}))
     }

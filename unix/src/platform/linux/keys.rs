@@ -28,8 +28,49 @@ pub fn named(name: &str) -> Option<u32> {
         "capslock" => 0xffe5,
         "menu" | "apps" => 0xff67,
         "printscreen" | "print" => 0xff61,
+        "numlock" => 0xff7f,
+        "scrolllock" => 0xff14,
+        "pause" | "break" => 0xff13,
+        // Punctuation by name.
+        "plus" => 0x2b,
+        "minus" | "hyphen" | "dash" => 0x2d,
+        "equal" | "equals" => 0x3d,
+        "comma" => 0x2c,
+        "period" | "dot" => 0x2e,
+        "slash" => 0x2f,
+        "backslash" => 0x5c,
+        "semicolon" => 0x3b,
+        "quote" | "apostrophe" => 0x27,
+        "doublequote" => 0x22,
+        "bracketleft" | "leftbracket" => 0x5b,
+        "bracketright" | "rightbracket" => 0x5d,
+        "grave" | "backtick" | "backquote" => 0x60,
+        "tilde" => 0x7e,
+        // Keypad.
+        "kp_enter" | "numpadenter" => 0xff8d,
+        "kp_add" | "numpadadd" | "add" => 0xffab,
+        "kp_subtract" | "numpadsubtract" | "subtract" => 0xffad,
+        "kp_multiply" | "numpadmultiply" | "multiply" => 0xffaa,
+        "kp_divide" | "numpaddivide" | "divide" => 0xffaf,
+        "kp_decimal" | "numpaddecimal" | "decimal" => 0xffae,
+        "kp_equal" | "numpadequal" => 0xffbd,
+        // Media keys (XF86).
+        "volumeup" | "audiovolumeup" => 0x1008ff13,
+        "volumedown" | "audiovolumedown" => 0x1008ff11,
+        "volumemute" | "mute" | "audiomute" => 0x1008ff12,
+        "playpause" | "mediaplaypause" | "play" => 0x1008ff14,
+        "stop" | "mediastop" => 0x1008ff15,
+        "prevtrack" | "mediaprevious" | "previous" => 0x1008ff16,
+        "nexttrack" | "medianext" => 0x1008ff17,
+        "brightnessup" => 0x1008ff02,
+        "brightnessdown" => 0x1008ff03,
         _ => {
-            if let Some(f) = n.strip_prefix('f').and_then(|d| d.parse::<u32>().ok()).filter(|d| (1..=24).contains(d)) {
+            for p in ["kp_", "kp", "numpad"] {
+                if let Some(d) = n.strip_prefix(p).and_then(|d| d.parse::<u32>().ok()).filter(|d| *d <= 9) {
+                    return Some(0xffb0 + d);
+                }
+            }
+            if let Some(f) = n.strip_prefix('f').and_then(|d| d.parse::<u32>().ok()).filter(|d| (1..=35).contains(d)) {
                 return Some(0xffbe + f - 1);
             }
             let mut chars = name.chars();

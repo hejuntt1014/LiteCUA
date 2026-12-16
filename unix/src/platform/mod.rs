@@ -43,6 +43,51 @@ pub enum Button {
     Middle,
 }
 
+/// Modifier keys held during a pointer action (`modifier` on click, scroll and drag).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    /// Command on macOS, Super on Linux.
+    pub meta: bool,
+    /// The fn key (macOS only).
+    pub func: bool,
+}
+
+impl Mods {
+    /// Hermes sends a list of names; a single string or "shift+cmd" also works.
+    pub fn parse(v: &V) -> R<Self> {
+        let mut names: Vec<String> = vec![];
+        match v {
+            V::Null => {}
+            V::String(s) => names.extend(s.split('+').map(str::to_owned)),
+            V::Array(a) => {
+                for x in a {
+                    names.extend(x.as_str().ok_or_else(|| crate::util::err("invalid_modifier"))?.split('+').map(str::to_owned));
+                }
+            }
+            _ => return Err(crate::util::err("invalid_modifier")),
+        }
+        let mut m = Mods::default();
+        for n in names.iter().map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()) {
+            match n.as_str() {
+                "shift" => m.shift = true,
+                "ctrl" | "control" => m.ctrl = true,
+                "alt" | "option" | "opt" => m.alt = true,
+                "cmd" | "command" | "meta" | "super" | "win" | "windows" => m.meta = true,
+                "fn" | "function" => m.func = true,
+                _ => return Err(crate::util::err("invalid_modifier")),
+            }
+        }
+        Ok(m)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Mods::default()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Pointer {
     Click { button: Button, count: u32 },
@@ -101,13 +146,24 @@ pub trait Platform: Send {
     }
     /// Put a window on the work screen (macOS parks it on the virtual display).
     fn park(&mut self, id: u64) -> R<()>;
+    /// Whether `park` can move a main-screen window at all. Linux work screens
+    /// are separate X servers, so smart mode stays on the main screen there.
+    fn can_park(&self) -> bool {
+        true
+    }
+    /// Refuse input to a window that cannot take it now: minimized, or on
+    /// another Space.
+    fn ready(&mut self, _w: &WinInfo) -> R<()> {
+        Ok(())
+    }
     /// Return every parked window to where it was.
     fn unpark_all(&mut self);
 
-    fn pointer(&mut self, w: &WinInfo, x: f64, y: f64, p: &Pointer, d: Delivery) -> R<Outcome>;
+    fn pointer(&mut self, w: &WinInfo, x: f64, y: f64, p: &Pointer, mods: Mods, d: Delivery) -> R<Outcome>;
     fn key(&mut self, w: &WinInfo, keys: &[String], d: Delivery) -> R<Outcome>;
     fn type_text(&mut self, w: &WinInfo, text: &str, d: Delivery) -> R<Outcome>;
-    fn raise(&mut self, w: &WinInfo) -> R<()>;
+    /// Bring the window to the front. Returns whether it is now frontmost.
+    fn raise(&mut self, w: &WinInfo) -> R<bool>;
 
     fn elements(&mut self, _w: &WinInfo, _max: usize) -> R<Vec<Element>> {
         Ok(vec![])
@@ -131,4 +187,15 @@ pub fn create() -> Box<dyn Platform> {
     return Box::new(linux::Linux::new());
     #[cfg(target_os = "macos")]
     return Box::new(macos::Mac::new());
+}
+
+/// What the engine is allowed to do here (`lite-control permissions`).
+pub fn permissions(request: bool) -> V {
+    #[cfg(target_os = "macos")]
+    return macos::sys::permissions(request);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = request;
+        serde_json::json!({"ok":true,"platform":"linux","accessibility":"granted","screen_recording":"granted","input_monitoring":"granted"})
+    }
 }

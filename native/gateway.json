@@ -3,7 +3,10 @@
     {
       "name": "start_session",
       "description": "start session",
-      "capabilities": [],
+      "capabilities": [
+        "session.lifecycle.start",
+        "session.capture_scope"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -17,7 +20,9 @@
     {
       "name": "get_session",
       "description": "get session",
-      "capabilities": [],
+      "capabilities": [
+        "session.lifecycle.read"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -31,7 +36,9 @@
     {
       "name": "end_session",
       "description": "end session",
-      "capabilities": [],
+      "capabilities": [
+        "session.lifecycle.end"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -45,7 +52,9 @@
     {
       "name": "get_config",
       "description": "get config",
-      "capabilities": [],
+      "capabilities": [
+        "config.read"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -59,7 +68,9 @@
     {
       "name": "set_config",
       "description": "set config",
-      "capabilities": [],
+      "capabilities": [
+        "config.write"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -83,7 +94,9 @@
     {
       "name": "set_agent_cursor_enabled",
       "description": "set agent cursor enabled",
-      "capabilities": [],
+      "capabilities": [
+        "agent_cursor.set_enabled"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -103,7 +116,9 @@
     {
       "name": "list_apps",
       "description": "list apps",
-      "capabilities": [],
+      "capabilities": [
+        "app.list"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -117,7 +132,9 @@
     {
       "name": "list_windows",
       "description": "list windows",
-      "capabilities": [],
+      "capabilities": [
+        "window.list"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -137,7 +154,15 @@
     {
       "name": "get_window_state",
       "description": "get window state",
-      "capabilities": [],
+      "capabilities": [
+        "accessibility.window_state",
+        "accessibility.tree",
+        "accessibility.tree.structured",
+        "accessibility.tree.bounded",
+        "accessibility.element_tokens",
+        "screen.capture",
+        "screen.capture.window"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -182,7 +207,10 @@
     {
       "name": "get_desktop_state",
       "description": "get desktop state",
-      "capabilities": [],
+      "capabilities": [
+        "screen.capture",
+        "screen.dimensions"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -202,7 +230,12 @@
     {
       "name": "click",
       "description": "click",
-      "capabilities": [],
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.left",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -252,7 +285,13 @@
     {
       "name": "double_click",
       "description": "double click",
-      "capabilities": [],
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.left",
+        "input.pointer.click.double",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -302,7 +341,12 @@
     {
       "name": "right_click",
       "description": "right click",
-      "capabilities": [],
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.right",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -344,7 +388,12 @@
     {
       "name": "middle_click",
       "description": "middle click",
-      "capabilities": [],
+      "capabilities": [
+        "input.pointer.click",
+        "input.pointer.click.middle",
+        "accessibility.element_tokens",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -386,7 +435,10 @@
     {
       "name": "move_cursor",
       "description": "move cursor",
-      "capabilities": [],
+      "capabilities": [
+        "agent_cursor.move",
+        "input.pointer.move"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -413,6 +465,9 @@
       "name": "scroll",
       "description": "scroll",
       "capabilities": [
+        "input.pointer.scroll",
+        "accessibility.element_tokens",
+        "input.delivery_mode",
         "input.scroll.coordinates"
       ],
       "inputSchema": {
@@ -462,7 +517,10 @@
     {
       "name": "type_text",
       "description": "type text",
-      "capabilities": [],
+      "capabilities": [
+        "input.keyboard.type",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -492,7 +550,10 @@
     {
       "name": "press_key",
       "description": "press key",
-      "capabilities": [],
+      "capabilities": [
+        "input.keyboard.press",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -522,7 +583,10 @@
     {
       "name": "hotkey",
       "description": "hotkey",
-      "capabilities": [],
+      "capabilities": [
+        "input.keyboard.hotkey",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -555,7 +619,10 @@
     {
       "name": "drag",
       "description": "drag",
-      "capabilities": [],
+      "capabilities": [
+        "input.pointer.drag",
+        "input.delivery_mode"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -617,7 +684,10 @@
     {
       "name": "set_value",
       "description": "set value",
-      "capabilities": [],
+      "capabilities": [
+        "input.keyboard.type",
+        "accessibility.element_tokens"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -641,7 +711,9 @@
     {
       "name": "bring_to_front",
       "description": "bring to front",
-      "capabilities": [],
+      "capabilities": [
+        "window.activate"
+      ],
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
