@@ -1,0 +1,101 @@
+//! LiteCUA for Linux and macOS.
+//!
+//! The gateway speaks the cua-driver command line that Hermes Agent uses
+//! (`call <tool> <json> --socket …`, `serve`, `mcp`, `status`, `stop`), so
+//! Hermes Desktop Lite can hand it to Hermes in place of the official driver.
+//! The behaviour follows trycua/cua's cua-driver (MIT, Copyright (c) 2025
+//! Cua AI, Inc.), rewritten for LiteCUA's engine.
+mod gateway;
+mod img;
+mod ipc;
+mod platform;
+mod util;
+mod worker;
+
+use serde_json::json;
+use util::*;
+
+const HELP: &str = "lite-control (LiteCUA for Linux and macOS)
+
+  lite-control --gateway --socket NAME serve|mcp|status|stop
+  lite-control --gateway --socket NAME call TOOL [JSON]
+  lite-control status | stop | version
+  lite-control display open|close|env      the work screen
+  lite-control launch PROGRAM [ARGS…]      start a program on the work screen
+  lite-control frame [MAX] [OUT.png]       one preview frame
+  lite-control control stop|pause|resume   what the preview buttons send
+  lite-control --lite-watch SESSION preview|quiet
+";
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    // Hermes probes `cua-driver --version`; the gateway CLI may also arrive
+    // through the device shim as `--gateway call …`.
+    let first = a.first().map(String::as_str).unwrap_or("");
+    match first {
+        "--worker" => worker::run(),
+        "--gateway" => gateway::run(&a[1..]),
+        "--lite-watch" => gateway::watch(&a[1..]),
+        "" | "help" | "--help" | "-h" => print!("{HELP}"),
+        "version" | "--version" | "-V" => println!("lite-control {}", env!("CARGO_PKG_VERSION")),
+        "status" => emit(&result(worker::send(&json!({"tool":"$status"})))),
+        "stop" => emit(&result(stop_worker())),
+        "display" => {
+            let action = a.get(1).map(String::as_str).unwrap_or("env");
+            let r = result(worker::send(&json!({"tool":"$work","action":action})));
+            if action == "env" && a.iter().any(|x| x == "--shell") {
+                if let Some(env) = r["env"].as_object() {
+                    for (k, v) in env {
+                        println!("export {k}={}", shell_quote(v.as_str().unwrap_or("")));
+                    }
+                }
+                return;
+            }
+            finish(r)
+        }
+        "launch" => {
+            let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+            finish(result(worker::send(&json!({"tool":"$launch","argv":&a[1..],"cwd":cwd}))))
+        }
+        "frame" => {
+            let max = a.get(1).and_then(|m| m.parse::<u32>().ok()).unwrap_or(960);
+            let r = result(worker::send(&json!({"tool":"$frame","max":max})));
+            if let (Some(out), Some(png)) = (a.get(2), r["png_b64"].as_str()) {
+                use base64::Engine as _;
+                match base64::engine::general_purpose::STANDARD.decode(png) {
+                    Ok(bytes) => {
+                        if let Err(e) = std::fs::write(out, bytes) {
+                            return finish(sys(e));
+                        }
+                        return finish(json!({"ok":true,"path":out,"width":r["width"],"height":r["height"]}));
+                    }
+                    Err(e) => return finish(sys(e)),
+                }
+            }
+            finish(r)
+        }
+        "control" => finish(result(worker::send(&json!({"tool":"$control","action":a.get(1).map(String::as_str).unwrap_or("")})))),
+        "windows" => finish(result(worker::send(&json!({"tool":"$windows","args":{}})))),
+        _ => finish(err("unknown_command")),
+    }
+}
+
+fn stop_worker() -> R {
+    let path = ipc::worker_path();
+    if !ipc::alive(&path) {
+        return Ok(json!({"ok":true,"running":false}));
+    }
+    ipc::request(&path, &json!({"tool":"$shutdown"}), std::time::Duration::from_secs(10))
+}
+
+fn finish(v: serde_json::Value) {
+    let failed = v["ok"] == false;
+    emit(&v);
+    if failed {
+        std::process::exit(1)
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
