@@ -1,0 +1,561 @@
+{
+  "tools": [
+    {
+      "name": "status",
+      "description": "Check driver, active display, allowed_placements, default_placement and managed windows without starting a task.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "windows",
+      "description": "List visible windows across displays, including dialogs. Check owner_window, pid and display. Filter by executable name and request titles only when needed.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "titles": {
+            "type": "boolean"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "start",
+      "description": "Start a task. Omit mode to follow desktop preferences. Use the returned default_placement and allowed_placements when binding windows. Repeating start preserves bound windows.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "work",
+              "window"
+            ]
+          },
+          "pointer": {
+            "type": "string",
+            "enum": [
+              "independent",
+              "shared"
+            ],
+            "description": "Default independent. Use shared only on user request. It leaves explicit foreground mouse actions at the endpoint."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "use_window",
+      "description": "Bind a PID and HWND from the same current windows entry. Omit placement to use the session default. Use here or work only when allowed. Returns the window image.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "placement": {
+            "type": "string",
+            "enum": [
+              "work",
+              "here"
+            ],
+            "description": "work opens the work display as needed. here leaves the window on its current monitor. Omit to use the session default."
+          },
+          "fit": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pid",
+          "window"
+        ]
+      }
+    },
+    {
+      "name": "capture",
+      "description": "Get a fresh PNG and revision, optionally waiting for an after condition. Choose a window (client pixels) or virtual display (display pixels).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "display": {
+            "type": "string",
+            "enum": [
+              "virtual"
+            ]
+          },
+          "after": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "stable",
+              "changed",
+              "window_appeared",
+              "window_closed",
+              "element_appeared",
+              "element_enabled"
+            ],
+            "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 5000,
+            "description": "Observation budget, default 1500."
+          },
+          "crop": {
+            "type": "boolean",
+            "description": "With after, crop small changes. Add image_region.x and .y to image coordinates before acting."
+          },
+          "label": {
+            "type": "string",
+            "description": "Exact accessible name for element conditions."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "observe",
+      "description": "Refresh geometry and revision without pixels, for scripts between verified strokes. Capture to check the actual result.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "display": {
+            "type": "string",
+            "enum": [
+              "virtual"
+            ]
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "inspect",
+      "description": "List controls, actions and states. Use image=true for a PNG with the same revision, labels=true for accessible names, tree=true for the UIA hierarchy including static text.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "labels": {
+            "type": "boolean"
+          },
+          "image": {
+            "type": "boolean"
+          },
+          "tree": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "window"
+        ]
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read one inspected text field or visible grid cell. Row and column are zero-based. Limited to 2048 characters.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string"
+          },
+          "field": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "window",
+          "revision",
+          "field"
+        ]
+      }
+    },
+    {
+      "name": "act",
+      "description": "Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "click",
+              "hover",
+              "drag",
+              "scroll",
+              "type",
+              "invoke",
+              "key",
+              "right_click",
+              "double_click",
+              "toggle",
+              "choose",
+              "expand",
+              "collapse",
+              "range",
+              "scroll_to",
+              "fill",
+              "select",
+              "cursor"
+            ]
+          },
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "display": {
+            "type": "string",
+            "enum": [
+              "virtual"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "pen",
+              "message",
+              "uia",
+              "auto",
+              "foreground"
+            ],
+            "description": "Default auto. Prefer inspected fields. Pen may move the mouse. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically."
+          },
+          "path": {
+            "type": "string",
+            "description": "SVG path in captured pixels. M begins a separate drag, L connects points. Example: M 30 85 L 80 95 M 110 125 Q 130 140 150 90."
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": -10,
+            "maximum": 10,
+            "description": "Non-zero wheel notches. Negative scrolls down."
+          },
+          "field": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. Explicit foreground also accepts letters, digits and Ctrl/Alt/Shift combinations."
+          },
+          "after": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "stable",
+              "changed",
+              "window_appeared",
+              "window_closed",
+              "element_appeared",
+              "element_enabled"
+            ],
+            "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 5000,
+            "description": "Observation budget, default 1500."
+          },
+          "crop": {
+            "type": "boolean",
+            "description": "With after, crop small changes. Add image_region.x and .y to image coordinates before acting."
+          },
+          "label": {
+            "type": "string",
+            "description": "Exact accessible name for element conditions."
+          },
+          "value": {
+            "type": "string",
+            "description": "toggle: on/off. range: numeric value. scroll_to: vertical percentage 0..100."
+          },
+          "entries": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "field": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "field",
+                "text"
+              ]
+            }
+          }
+        },
+        "required": [
+          "action",
+          "revision"
+        ]
+      }
+    },
+    {
+      "name": "act_sequence",
+      "description": "Run predictable inputs with one window or display revision. Each item uses act arguments without target or revision. Prefer inspect then fill for forms. Check completed, one-based failed_step and the actual result. Add after=auto for a final image or wait for a named control.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "display": {
+            "type": "string",
+            "enum": [
+              "virtual"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "action"
+              ],
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "click",
+                    "hover",
+                    "drag",
+                    "scroll",
+                    "type",
+                    "invoke",
+                    "key",
+                    "right_click",
+                    "double_click",
+                    "toggle",
+                    "choose",
+                    "expand",
+                    "collapse",
+                    "range",
+                    "scroll_to",
+                    "fill"
+                  ]
+                },
+                "x": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "via": {
+                  "type": "string",
+                  "enum": [
+                    "pen",
+                    "message",
+                    "uia",
+                    "auto",
+                    "foreground"
+                  ],
+                  "description": "Default auto. Prefer inspected fields. Pen may move the mouse. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "SVG path in captured pixels. M begins a separate drag, L connects points. Example: M 30 85 L 80 95 M 110 125 Q 130 140 150 90."
+                },
+                "steps": {
+                  "type": "integer",
+                  "minimum": -10,
+                  "maximum": 10,
+                  "description": "Non-zero wheel notches. Negative scrolls down."
+                },
+                "field": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "text": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string",
+                  "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. Explicit foreground also accepts letters, digits and Ctrl/Alt/Shift combinations."
+                },
+                "value": {
+                  "type": "string",
+                  "description": "toggle: on/off. range: numeric value. scroll_to: vertical percentage 0..100."
+                },
+                "entries": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "text"
+                    ]
+                  }
+                },
+                "delay_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 5000,
+                  "description": "Optional delay before this step."
+                }
+              }
+            }
+          },
+          "after": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "stable",
+              "changed",
+              "window_appeared",
+              "window_closed",
+              "element_appeared",
+              "element_enabled"
+            ],
+            "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 5000,
+            "description": "Observation budget, default 1500."
+          },
+          "crop": {
+            "type": "boolean",
+            "description": "With after, crop small changes. Add image_region.x and .y to image coordinates before acting."
+          },
+          "label": {
+            "type": "string",
+            "description": "Exact accessible name for element conditions."
+          }
+        },
+        "required": [
+          "revision",
+          "actions"
+        ]
+      }
+    },
+    {
+      "name": "release",
+      "description": "Restore one window. For human assistance use primary=true with its PID, then wait for the person before re-binding.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "primary": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "window"
+        ]
+      }
+    },
+    {
+      "name": "finish",
+      "description": "Return all windows and close the work screen. Call before ending the task, including on failure.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      }
+    }
+  ]
+}

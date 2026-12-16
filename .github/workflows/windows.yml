@@ -15,24 +15,15 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@2016bd2012dba4e32de620c46fe006a3ac9f0602 # v5.0.1
-        with:
-          dotnet-version: 8.0.x
+      - name: Select stable Rust for Windows x64
+        run: rustup default stable-x86_64-pc-windows-msvc
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
         with:
           node-version: '24'
       - name: Build the single-file executable
         run: ./scripts/build.ps1
-      - name: Build the embedded host and test app
-        run: |
-          dotnet build work-screen/LiteControl.csproj -c Release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet build work-screen/tests/Fixture -c Release
-      - name: Check gesture recognition and edge geometry
-        run: |
-          dotnet run --project tests/Touchpad -c Release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet run --project tests/PreviewProbe -c Release -- --geometry-only
+      - name: Build the gateway engine
+        run: ./scripts/build-engine.ps1
       - name: Check client settings in a scratch home
         run: ./tests/install.ps1
       - name: MCP transport without a display driver

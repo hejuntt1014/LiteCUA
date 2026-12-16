@@ -1,19 +1,34 @@
 # Building LiteCUA
 
-Use Windows x64, .NET SDK 8.0.4xx and PowerShell 7. Node.js 20 or newer runs the stdio tests. End users only need the release executable.
+Use Windows x64, Rust stable (MSVC), Visual Studio C++ Build Tools with the Windows SDK, and PowerShell 7. The optional interactive test windows require the .NET 8 SDK. Node.js 20 or newer runs the stdio tests. End users only need the release executable.
 
 ```powershell
 .\scripts\build.ps1
 .\dist\LiteCUA.exe version
-dotnet run --project tests/Touchpad -c Release
-dotnet run --project tests/PreviewProbe -c Release -- --geometry-only
 .\tests\install.ps1
 node tests/mcp.mjs --smoke
 ```
 
-The build restores Windows runtime packs and verifies both VirtualDrivers display archives. [prepare.ps1](../scripts/prepare.ps1) lists their sources and SHA-256 digests. You can pre-populate `cache` with the two archives. The executable selects the display package at setup time. The control worker renders the agent pointer in a small click-through window.
+The build verifies both VirtualDrivers display archives. [prepare.ps1](../scripts/prepare.ps1) lists their sources and SHA-256 digests. You can pre-populate `cache` with the two archives. The executable selects the display package at setup time. The control worker renders the agent pointer in a small click-through window.
 
-The build writes `dist/LiteCUA.exe` and `dist/SHA256SUMS.txt`. The touchpad checks use synthetic contacts. The geometry check evaluates the glow without opening any windows.
+The build writes `dist/LiteCUA.exe` and `dist/SHA256SUMS.txt`.
+
+## LiteDisplay lab build
+
+Use a separate Windows test desktop with the LiteDisplay driver installed. The build uses the LiteDisplay 0.7.0 Rust SDK and the protocol 1 driver. The driver, certificates and installation tools stay outside the executable. Regular builds use VirtualDrivers.
+
+```powershell
+.\scripts\build.ps1 -LiteDisplaySdk ..\LiteDisplay
+$env:LITECUA_BIN = (Resolve-Path .\artifacts\litedisplay\LiteCUA.exe).Path
+& $env:LITECUA_BIN diagnose
+& $env:LITECUA_BIN status
+```
+
+The SDK uses a separate Cargo manifest under `native/target/litedisplay` and the dependency versions in `native/Cargo.litedisplay.lock`. Use the same source checkout for the SDK and its driver limits. To refresh the lab lock after dependency changes, generate the manifest with `scripts/litedisplay-manifest.ps1`, run Cargo against that manifest, and review the resulting lock before copying it back.
+
+The work screen defaults to 1920×1080 at 60 Hz. To request a different mode, set `$env:LITECUA_DISPLAY_MODE = '1600x900@60'` before starting the worker. Check `display_backend`, the display marked `owned_virtual` and `litedisplay.capture` in `status`. A driver check only verifies the interface. A work session requires a live extended desktop and a first frame. If `display_first_frame_timeout` occurs, check the local console and retry after it is awake and unlocked.
+
+Use the fixture below to run `node tests/mcp.mjs --virtual --sequence` and `node tests/mcp.mjs --virtual`. Close all work sessions before switching builds. The SDK owns only the leased output. Whole-display captures use the SDK, individual windows retain their window capture path, and preview uses the local compositor.
 
 ## Interactive checks
 
@@ -39,13 +54,6 @@ The [Codex check](../tests/codex.mjs) runs `node tests/codex.mjs ABSOLUTE_TEST_H
 
 ## Source layout
 
-- `src` hosts the standalone setup UI, client configuration, MCP service, app resources and control indicator.
-- `work-screen` contains the Windows engine, window ownership and coordinate checks, UIA probe, pen and pointer handling, preview and display driver management.
-- `skills/litecua` contains the common operating instructions. An installed copy names the local executable.
-- `scripts/icon.ps1` renders the application icon.
+The Rust crate in `native/` builds both executables. The default build serves MCP, CLI and client setup. The `hermes` feature adds the gateway endpoint, turn lifetime and preview transport. Both use a per-desktop mutex. The UI Automation provider runs in a bounded child process.
 
-## Hermes Desktop Lite
-
-Both builds compile the same engine sources. The `LITECUA` build hosts its own stop key, preview and client lifecycle. The embedded build uses the parent application's session binding, preview commands and device protocol. A common per-desktop mutex prevents simultaneous control. Each host uses its own IPC endpoint.
-
-Run `./scripts/build-engine.ps1` to produce the framework-dependent engine for integration testing. For Hermes Desktop Lite use its own `scripts/pack-work-screen.ps1` to include the gateway adapter before building the Rust client. Lite does not need a separate LiteCUA installation.
+Run `./scripts/build-engine.ps1` to produce `artifacts/work-screen-x64.zip` for Hermes Desktop Lite. The Lite repository embeds that archive directly. To rebuild it there, run `./scripts/pack-work-screen.ps1 -LiteCUA <path-to-LiteCUA>` before building the client.

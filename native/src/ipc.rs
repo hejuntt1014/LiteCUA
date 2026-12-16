@@ -1,0 +1,396 @@
+use super::*;
+use std::os::windows::{
+    fs::OpenOptionsExt,
+    io::{AsRawHandle, FromRawHandle},
+};
+use windows_sys::Win32::{
+    Security::{Authorization::*, *},
+    Storage::FileSystem::*,
+    System::{Pipes::*, RemoteDesktop::ProcessIdToSessionId},
+};
+
+pub struct Handle(pub HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+pub fn event(name: &str) -> Handle {
+    unsafe { Handle(OpenEventW(0x100002, 0, wide(name).as_ptr())) }
+}
+impl Handle {
+    pub fn set(&self) {
+        unsafe {
+            if !self.0.is_null() {
+                SetEvent(self.0);
+            }
+        }
+    }
+    pub fn reset(&self) {
+        unsafe {
+            if !self.0.is_null() {
+                ResetEvent(self.0);
+            }
+        }
+    }
+    pub fn done(&self) -> bool {
+        unsafe { !self.0.is_null() && WaitForSingleObject(self.0, 0) == 0 }
+    }
+}
+fn identity(p: u32) -> Option<String> {
+    unsafe {
+        let mut session = 0;
+        if ProcessIdToSessionId(p, &mut session) == 0 {
+            return None;
+        }
+        let h = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p));
+        let mut token = null_mut();
+        if OpenProcessToken(h.0, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let token = Handle(token);
+        let mut data = [0usize; 128];
+        let mut len = 0;
+        if GetTokenInformation(
+            token.0,
+            TokenUser,
+            data.as_mut_ptr().cast(),
+            size_of_val(&data) as _,
+            &mut len,
+        ) == 0
+        {
+            return None;
+        }
+        let sid = (*(data.as_ptr() as *const TOKEN_USER)).User.Sid;
+        let mut s = null_mut();
+        if ConvertSidToStringSidW(sid, &mut s) == 0 {
+            return None;
+        }
+        let mut len = 0;
+        while *s.add(len) != 0 {
+            len += 1
+        }
+        let name = string(std::slice::from_raw_parts(s, len));
+        LocalFree(s.cast());
+        Some(format!("HermesLiteControl-v2-{session}-{name}"))
+    }
+}
+fn desktop() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| identity(std::process::id()).expect("local user"))
+}
+fn lock() -> Vec<u16> {
+    wide(&format!(r"Local\{}", desktop()))
+}
+fn path() -> String {
+    let suffix = if cfg!(litedisplay) { "-litedisplay" } else { "" };
+    format!(r"\\.\pipe\LiteNative-{}{suffix}", desktop())
+}
+pub fn busy() -> bool {
+    unsafe {
+        let h = Handle(OpenMutexW(0x100000, 0, lock().as_ptr()));
+        !h.0.is_null()
+    }
+}
+pub fn pause_name(label: &str) -> String {
+    format!(r"Local\LiteNative-{}-{label}", desktop())
+}
+pub fn interrupt(label: &str) {
+    event(&pause_name(label)).set()
+}
+pub fn label(q: &V) -> &str {
+    q["session"].as_str().unwrap_or("local")
+}
+// The long-lived worker must not inherit PowerShell's stdout write end.
+fn spawn_worker() -> R<()> {
+    unsafe {
+        let exe = env::current_exe().map_err(sys)?;
+        let path = exe.to_str().ok_or_else(|| err("invalid_path"))?;
+        let mut line = wide(&format!("\"{path}\" --worker"));
+        let mut si = STARTUPINFOW::default();
+        si.cb = size_of_val(&si) as _;
+        let mut pi = PROCESS_INFORMATION::default();
+        if CreateProcessW(
+            wide(path).as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NO_WINDOW,
+            null(),
+            null(),
+            &si,
+            &mut pi,
+        ) == 0
+        {
+            return Err(sys(io::Error::last_os_error()));
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        Ok(())
+    }
+}
+pub fn send(q: V) -> R {
+    // A turn can arrive while the previous worker is returning its windows.
+    // Retry only an explicit refusal before dispatch, never a lost response.
+    let can_retry = matches!(text(&q, "command"), "start" | "_gateway");
+    let mut response = send_once(&q)?;
+    if can_retry && response["code"] == "worker_draining" {
+        sleep(30);
+        response = send_once(&q)?;
+    }
+    // Report the current caller's policy separately from the active route.
+    // An idle work-only session has no display yet.
+    #[cfg(feature = "hermes")]
+    if response["ok"] == true && matches!(text(&q, "command"), "status" | "start" | "displays") {
+        response["control_mode"] = json!(match env::var("LITE_CONTROL_MODE").as_deref() {
+            Ok("work") => "work",
+            Ok("smart") => "smart",
+            Ok("main") => "main",
+            _ => "unscoped",
+        });
+    }
+    Ok(response)
+}
+fn send_once(q: &V) -> R {
+    let cmd = text(&q, "command");
+    if cmd == "diagnose" {
+        return Ok(json!({"ok":true,"diagnostic":display::diagnose()}));
+    }
+    if matches!(cmd, "stop" | "pause" | "takeback") {
+        interrupt(label(&q))
+    }
+    let start = Instant::now();
+    let mut launched = false;
+    let conn = loop {
+        if let Ok(f) = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+            .open(path())
+        {
+            break f;
+        }
+        if !busy() && !launched {
+            if matches!(cmd, "status" | "windows" | "displays" | "peek") {
+                return Session::default().dispatch(&q);
+            }
+            if !matches!(cmd, "start" | "_gateway") {
+                return Err(err("not_started"));
+            }
+            spawn_worker()?;
+            launched = true;
+        }
+        if start.elapsed() > Duration::from_secs(7) {
+            return Err(err("workspace_busy"));
+        }
+        sleep(15)
+    };
+    exchange(conn, &q)
+}
+#[cfg(feature = "hermes")]
+pub fn remote(path: &str, q: &V) -> R {
+    let start = Instant::now();
+    loop {
+        if let Ok(f) = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+            .open(path)
+        {
+            return exchange(f, q);
+        }
+        if start.elapsed().as_millis() > if q["tool"] == "$status" { 220 } else { 1800 } {
+            return Err(err("not_running"));
+        }
+        sleep(12)
+    }
+}
+fn exchange(mut conn: fs::File, q: &V) -> R {
+    let mut server = 0;
+    if unsafe { GetNamedPipeServerProcessId(conn.as_raw_handle(), &mut server) } == 0
+        || identity(server).as_deref() != Some(desktop())
+    {
+        return Err(err("invalid_server"));
+    }
+    writeln!(conn, "{q}").map_err(sys)?;
+    let mut raw = String::new();
+    io::BufReader::new(conn)
+        .take(64000000)
+        .read_line(&mut raw)
+        .map_err(sys)?;
+    serde_json::from_str(&raw).map_err(|_| err("transport_lost"))
+}
+pub struct Lifetime {
+    pub pause: Handle,
+    pub end: Handle,
+    pub closed: Handle,
+    owner: Handle,
+    pub peer: HANDLE,
+}
+impl Default for Lifetime {
+    fn default() -> Self {
+        Self {
+            pause: Handle(null_mut()),
+            end: Handle(null_mut()),
+            closed: Handle(null_mut()),
+            owner: Handle(null_mut()),
+            peer: null_mut(),
+        }
+    }
+}
+impl Lifetime {
+    pub fn start(&mut self, label: &str, p: u32) -> R<()> {
+        unsafe {
+            if p != 0 {
+                if identity(p).as_deref() != Some(desktop()) {
+                    return Err(err("invalid_owner"));
+                }
+                self.owner = Handle(OpenProcess(0x100000, 0, p));
+                if self.owner.0.is_null() {
+                    return Err(err("invalid_owner"));
+                }
+            }
+            self.pause = Handle(CreateEventW(
+                null(),
+                1,
+                0,
+                wide(&pause_name(label)).as_ptr(),
+            ));
+            self.end = event(&format!(r"Local\HermesLite-End-{label}"));
+            self.closed = event(&format!(r"Local\HermesLite-Closed-{label}"));
+            if env::var("LITE_CONTROL_SCOPED").as_deref() == Ok("1") && self.end.0.is_null() {
+                return Err(err("session_ended"));
+            }
+            Ok(())
+        }
+    }
+    pub fn expired(&self) -> bool {
+        self.end.done() || self.owner.done() || hud::stopped()
+    }
+    pub fn guard(&self) -> R<()> {
+        if self.expired() {
+            return Err(err("session_ended"));
+        }
+        if self.pause.done() {
+            return Err(err("paused"));
+        }
+        if !self.peer.is_null()
+            && unsafe {
+                PeekNamedPipe(self.peer, null_mut(), 0, null_mut(), null_mut(), null_mut())
+            } == 0
+        {
+            return Err(err("transport_lost"));
+        }
+        Ok(())
+    }
+}
+pub fn worker() {
+    unsafe {
+        let mutex = Handle(CreateMutexW(null(), 0, lock().as_ptr()));
+        if mutex.0.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        let mut s = Session::default();
+        serve(&path(), |incoming, elapsed| {
+            // The previous turn can end after ConnectNamedPipe but before
+            // dispatch. Give a new client the same explicit refusal as dispatch.
+            if let Some((q, _)) = &incoming
+                && !s.session.is_empty()
+                && label(q) != s.session
+                && s.life.expired()
+            {
+                return Some(err("worker_draining"));
+            }
+            if s.stop
+                || s.life.expired()
+                || s.session.is_empty() && elapsed > 8
+                || s.targets.is_empty() && s.life.owner.0.is_null() && elapsed > 900
+            {
+                return None;
+            }
+            s.poll_popup();
+            if let Some((q, h)) = incoming {
+                s.life.peer = h;
+                let v = result(s.dispatch(&q));
+                s.life.peer = null_mut();
+                Some(v)
+            } else {
+                Some(V::Null)
+            }
+        });
+        drop(s);
+        drop(mutex);
+        pad::wait_for_release();
+    }
+}
+pub fn serve(path: &str, mut dispatch: impl FnMut(Option<(V, HANDLE)>, u64) -> Option<V>) {
+    unsafe {
+        let mut last = Instant::now();
+        while dispatch(None, last.elapsed().as_secs()).is_some() {
+            let h = CreateNamedPipeW(
+                wide(path).as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                65536,
+                131073,
+                200,
+                null(),
+            );
+            if h == INVALID_HANDLE_VALUE {
+                break;
+            }
+            let mut pipe = fs::File::from_raw_handle(h);
+            loop {
+                if ConnectNamedPipe(h, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED {
+                    break;
+                }
+                if dispatch(None, last.elapsed().as_secs()).is_none() {
+                    return;
+                }
+                sleep(12)
+            }
+            let mut p = 0;
+            if GetNamedPipeClientProcessId(h, &mut p) == 0
+                || identity(p).as_deref() != Some(desktop())
+            {
+                continue;
+            }
+            let mut bytes = vec![];
+            let mut b = [0; 8192];
+            let wait = Instant::now();
+            while bytes.len() < 131073 && wait.elapsed().as_secs() < 4 {
+                match pipe.read(&mut b) {
+                    Ok(0) => sleep(2),
+                    Ok(n) => {
+                        bytes.extend(&b[..n]);
+                        if bytes.contains(&10) {
+                            break;
+                        }
+                    }
+                    Err(e) if e.raw_os_error() == Some(232) => sleep(2),
+                    _ => break,
+                }
+            }
+            SetNamedPipeHandleState(h, &PIPE_WAIT, null(), null());
+            let v = if bytes.len() > 131073 {
+                err("too_large")
+            } else {
+                match serde_json::from_slice(&bytes) {
+                    Ok(q) => dispatch(Some((q, h)), 0).unwrap_or_else(|| err("session_ended")),
+                    Err(e) => sys(e),
+                }
+            };
+            if writeln!(pipe, "{v}").is_ok() {
+                FlushFileBuffers(h);
+            }
+            DisconnectNamedPipe(h);
+            last = Instant::now();
+        }
+    }
+}

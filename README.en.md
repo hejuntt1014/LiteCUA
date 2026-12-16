@@ -10,7 +10,7 @@
 
 LiteCUA lets Codex, Claude Code, OpenCode and DeepSeek Harness work with Windows apps you already have open. For example, an agent can compare a spreadsheet with orders in a signed-in browser on a virtual monitor while you keep working on your main screen. Windows return to their original positions when the task ends.
 
-Runs on Windows 10 and 11 x64. The executable includes the .NET desktop runtime and uses your client's model. No separate gateway or API key is required.
+Runs on Windows 10 and 11 x64. The standalone executable uses your client's model. No separate gateway or API key is required.
 
 ## Installation
 
@@ -109,6 +109,7 @@ Run `.\LiteCUA.exe update all` from a newer download to update connected clients
 
 ## Desktop access
 
+- During work-screen touch input, LiteCUA can compensate for missed movement, clicks, physical drags and vertical scrolling on compatible [precision touchpads](docs/API.md#precision-touchpads).
 - Both monitors share one Windows sign-in, keyboard focus and clipboard. Apps can activate themselves or ignore background input.
 - The preview stays local. Your client may send requested images, window titles and control text to the model provider. A work-screen image may include other windows.
 - One task controls each unlocked interactive desktop. Some elevated windows, protected content and remote desktop setups are unsupported.

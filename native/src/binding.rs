@@ -1,0 +1,177 @@
+use super::*;
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+
+// A PID and HWND can both be recycled. A private property disappears when
+// the application destroys the window, even if it creates another at once.
+pub struct Tag {
+    h: H,
+    marker: Vec<u16>,
+    pub thread: u32,
+    pub class: String,
+}
+impl Tag {
+    pub fn token(&self) -> String {
+        string(&self.marker)
+    }
+    pub fn matches(h: H, token: &str) -> bool {
+        token.starts_with("LiteCUA-")
+            && unsafe { GetPropW(h as HWND, wide(token).as_ptr()) == 1 as HANDLE }
+    }
+    pub fn bind(h: H) -> R<Self> {
+        unsafe {
+            let thread = GetWindowThreadProcessId(h as HWND, null_mut());
+            let class = class(h);
+            let marker = wide(&format!("LiteCUA-{}", id()));
+            if thread == 0
+                || class.is_empty()
+                || SetPropW(h as HWND, marker.as_ptr(), 1 as HANDLE) == 0
+            {
+                return fail(
+                    "target_denied",
+                    "Cannot bind this window at the current integrity level.",
+                );
+            }
+            let tag = Self {
+                h,
+                marker,
+                thread,
+                class,
+            };
+            if !tag.live() {
+                return Err(err("target_changed"));
+            }
+            Ok(tag)
+        }
+    }
+    pub fn live(&self) -> bool {
+        unsafe {
+            GetWindowThreadProcessId(self.h as HWND, null_mut()) == self.thread
+                && GetPropW(self.h as HWND, self.marker.as_ptr()) == 1 as HANDLE
+                && class(self.h) == self.class
+        }
+    }
+}
+impl Drop for Tag {
+    fn drop(&mut self) {
+        unsafe {
+            if GetPropW(self.h as HWND, self.marker.as_ptr()) == 1 as HANDLE {
+                RemovePropW(self.h as HWND, self.marker.as_ptr());
+            }
+        }
+    }
+}
+pub fn owner(p: u32) -> R<ipc::Handle> {
+    unsafe {
+        let mut ours = 0;
+        let mut theirs = 0;
+        let handle = ipc::Handle(OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | 0x100000,
+            0,
+            p,
+        ));
+        if handle.0.is_null()
+            || ProcessIdToSessionId(p, &mut theirs) == 0
+            || ProcessIdToSessionId(std::process::id(), &mut ours) == 0
+            || ours != theirs
+            || handle.done()
+        {
+            return Err(err("invalid_target"));
+        }
+        Ok(handle)
+    }
+}
+pub fn enabled(h: H) -> bool {
+    unsafe {
+        IsWindowEnabled(h as HWND) != 0
+            && IsWindowVisible(h as HWND) != 0
+            && IsIconic(h as HWND) == 0
+    }
+}
+pub fn gui(h: H) -> R<GUITHREADINFO> {
+    unsafe {
+        let tid = GetWindowThreadProcessId(h as HWND, null_mut());
+        let mut i = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as _,
+            ..Default::default()
+        };
+        if tid == 0 || GetGUIThreadInfo(tid, &mut i) == 0 {
+            return Err(err("target_unavailable"));
+        }
+        Ok(i)
+    }
+}
+pub struct Seat {
+    pub window: H,
+    pub child: H,
+    at: input::Pt,
+    client: Rect,
+    child_rect: Rect,
+    dpi: u32,
+    focus: H,
+    tag: Tag,
+}
+impl Seat {
+    pub fn new(window: H, child: H, at: input::Pt, tag: Tag) -> Option<Self> {
+        let focus = gui(window).ok()?.hwndFocus as H;
+        let seat = Self {
+            window,
+            child,
+            at,
+            client: client(window),
+            child_rect: client(child),
+            dpi: unsafe { GetDpiForWindow(window as HWND) },
+            focus,
+            tag,
+        };
+        seat.valid().then_some(seat)
+    }
+    pub fn valid(&self) -> bool {
+        if !self.tag.live()
+            || !enabled(self.window)
+            || !enabled(self.child)
+            || root(self.child) != self.window
+            || pid(self.child) != pid(self.window)
+            || client(self.window) != self.client
+            || client(self.child) != self.child_rect
+            || unsafe { GetDpiForWindow(self.window as HWND) } != self.dpi
+            || input::hit(self.at) != self.child
+        {
+            return false;
+        }
+        let Ok(i) = gui(self.window) else {
+            return false;
+        };
+        let f = i.hwndFocus as H;
+        f == 0
+            || f == self.window
+            || f == self.child
+            || (f == self.focus && root(f) == self.window && input::is_edit(self.child))
+    }
+}
+pub fn transient(h: H, targets: &HashMap<H, Target>, screen: Rect) -> bool {
+    unsafe {
+        if targets.contains_key(&h)
+            || !enabled(h)
+            || !visible(h)
+            || !client(h).inside(screen)
+            || matches!(
+                class(h).as_str(),
+                "tooltips_class32" | "SysShadow" | "#32769"
+            )
+        {
+            return false;
+        }
+        let owner = GetAncestor(h as HWND, GA_ROOTOWNER) as H;
+        let thread = GetWindowThreadProcessId(h as HWND, null_mut());
+        targets.values().any(|t| {
+            t.pid == pid(h)
+                && t.moved
+                && t.live()
+                && client(t.h).inside(screen)
+                && (owner == t.h
+                    || owner == h
+                        && thread == t.tag.thread
+                        && (GetWindowLongW(h as HWND, GWL_STYLE) as u32 & WS_POPUP) != 0)
+        })
+    }
+}

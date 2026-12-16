@@ -58,7 +58,7 @@ Use one active workspace per interactive desktop. A second controller receives `
 | `click` | `x, y` and a window or display. Optional `via: "pen"` for a work-screen tap. |
 | `right_click`, `double_click` | Window or work display and `x, y`. Posted to the visible control. |
 | `scroll` | `x, y, steps` and a window or display. ±1 to ±10 notches. Negative scrolls down. |
-| `drag` | Window or work display and `path` with one SVG subpath, commands M/L/H/V/Q/C/Z and lowercase equivalents. Omit `via` for automatic routing. |
+| `drag` | Window or work display and an SVG `path` in captured pixels. Each M starts a separate drag. L connects points. Empty subpaths do nothing. Each nonempty subpath counts toward the 64-action limit. On interruption, check `completed_subpaths` and `failed_subpath_attempted`. Omit `via` for automatic routing. |
 | `cursor` | `window, x, y` places a click-through visual pointer in independent mode. It fades when idle and disappears on pause, release or a layout change. |
 | `hover` | `x, y` posts a movement to the visible control. Some applications show hover content only for a physical pointer. |
 | `key` | `window, key`. Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. No global keyboard shortcuts. |
@@ -133,13 +133,23 @@ After `start` and `use_window`, translate the model's decision into one tool cal
 }
 ```
 
-The automatic work-screen route uses window messages or touch contacts depending on the control. Explicit `via: "pen"` can move the system pointer. A non-null `pointer_recovery` reports whether the pointer was returned after pen-up. Check the image before sending another stroke.
+### Automatic input selection
+
+Leave `via` unset to let LiteCUA choose a control pattern, window messages or independent touch. A coordinate click can use a single matching button or toggle from an inspection. Native controls can also be recognized on demand. A draft inserted into a standard edit control is read back. The current task can reuse verified field metadata after rechecking the control, its location and its state. `status.routing` reports verification, reuse and avoidance counts. Pausing or returning all windows clears the remembered choices.
+
+An action may report `selected_by` or `fallback_from`. Automatic fallback is limited to failures known to precede delivery. No action escalates to foreground input or pen automatically. Explicit `via: "pen"` can move the system pointer. A non-null `pointer_recovery` reports the outcome after pen-up. Check the image before sending another stroke.
+
+Pointer paths must stay on the same control. LiteCUA checks the path before pressing, then checks again as it moves. `input.captured` counts samples where the control held mouse capture. `capture_busy` means a previous press is still active. `capture_changed` or `capture_still_held` can follow partial delivery. Inspect the target and check `failed_step_attempted` before continuing. The engine never releases another application's capture.
+
+Explicit foreground input can return `input_busy` when physical buttons or modifiers are down. A changed or covered edit control requires a fresh inspection or click. Tab, Enter and Escape invalidate the previous keyboard target.
 
 ### Precision touchpads
 
-Run `LiteCUA.exe pad-info` to check support. On Windows 11 24H2 and newer, compatible touchpads are detected automatically. During work-screen touch injection, the helper can compensate for suppressed single-finger movement, a stationary left tap or press, and vertical two-finger scrolling in a foreground client. Native mouse activity cancels pending compensation. Changes in focus, target, position or modifiers can also drop a gesture. Apps that ignore posted messages may not respond. There is no emulation of pinch, system shortcuts or drag-and-drop.
+Run `LiteCUA.exe pad-info` to check support. The `pad_assist` field in `status` indicates availability. Touchpad assistance can supply missing cursor movement, left clicks, physical drags and vertical scrolling during work-screen touch input. Native mouse activity cancels pending assistance. Some apps ignore posted messages. Earlier Windows builds rely on the touchpad status exposed by Windows.
 
-The CLI option `--motion-stats` on a work-screen drag adds observation time before and after the stroke. Add `--gesture-panel` to confine compensation to an interactive diagnostic panel. Use a blank canvas. These checks summarize counts locally without recording finger trajectories.
+If Windows reports a physical left press but stops moving the primary cursor, LiteCUA can supply the missing motion. If both the button and movement are missing, sustained one-finger travel on a pressed clickpad can initiate a drag on the foreground window's client area or draggable title bar. Changing the target before the drag cancels the pending press.
+
+The CLI option `--motion-stats` on a work-screen drag adds sampling before and after the stroke. During the initial interval, move one finger normally to calibrate cursor speed. Samples mixed with external mouse activity are excluded. Calibration stays inside the current worker. Add `--gesture-panel` on a long diagnostic drag to exercise independent touch and confine compensation to the panel. Use a blank touch-capable test canvas. Follow the panel prompts to tap, press and scroll. The `input.motion` and `input.touchpad` summaries contain aggregate measurements only.
 
 After input take another image. An `unverified` result means that the event was delivered without confirming the app's visible state. An `unknown` effect or a timeout may follow a successful action. Look before retrying. For a popup, capture the work screen and find the dialog's own handle. The user can pause or take back control. Respect a user stop.
 
