@@ -265,6 +265,7 @@ fn watch(a: &[String]) {
         return;
     }
     chrome::tint();
+    chrome::tasks();
     let mut shown = false;
     loop {
         let v = result(ipc::send(json!({"command":"peek","session":a[1]})));
@@ -722,7 +723,7 @@ impl Session {
         let v = res?;
         let verified = v["effect"] == "verified";
         Ok(
-            json!({"ok":true,"backend":"lite","action":cmd,"path":if !front&&self.work_target(h)&&v["route"]=="window_message"{"work_pointer"}else{text(&v,"route")},"effect":v["effect"],"verified":verified,"foreground_entries":focus::count(),"pointer_recovery":v["pointer_recovery"],"pointer_mode":if lease["shared"]==true{"shared"}else{"independent"},"message":if verified{"Control state verified."}else{"Input dispatched. Check the result before repeating."}}),
+            json!({"ok":true,"backend":"lite","action":cmd,"path":if !front&&self.work_target(h)&&v["route"]=="window_message"{"work_pointer"}else{text(&v,"route")},"effect":v["effect"],"verified":verified,"foreground_entries":focus::count(),"foreground_returned":focus::returned(),"pointer_recovery":v["pointer_recovery"],"pointer_mode":if lease["shared"]==true{"shared"}else{"independent"},"message":if verified{"Control state verified."}else{"Input dispatched. Check the result before repeating."}}),
         )
     }
 }

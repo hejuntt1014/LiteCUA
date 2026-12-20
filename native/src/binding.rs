@@ -146,7 +146,18 @@ impl Seat {
             || f == self.window
             || f == self.child
             || (f == self.focus && root(f) == self.window && input::is_edit(self.child))
+            || sibling_focus(self.window, f)
     }
+}
+// Apps such as Qt chat clients run every top-level window on one GUI thread,
+// so keyboard focus may sit in a sibling window the person is using. Popups
+// owned by this window, or this window disabled behind a modal, do not count.
+pub fn sibling_focus(window: H, f: H) -> bool {
+    f != 0
+        && root(f) != window
+        && pid(f) == pid(window)
+        && enabled(window)
+        && unsafe { GetWindow(root(f) as HWND, GW_OWNER) as H } != window
 }
 pub fn transient(h: H, targets: &HashMap<H, Target>, screen: Rect) -> bool {
     unsafe {

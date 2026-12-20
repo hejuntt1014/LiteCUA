@@ -1,4 +1,5 @@
 1 ICON "../assets/litecua.ico"
+1 24 "litecua.manifest"
 1 VERSIONINFO
 FILEVERSION 0,1,0,8
 PRODUCTVERSION 0,1,0,8

@@ -150,7 +150,7 @@ impl Routes {
         }
         // No UIA walk for canvases. A read-only inspection of native buttons
         // can time out safely because no click has been requested yet.
-        let Ok(inspect) = probe::query(h, "inspect", &V::Null, &V::Null, 700) else {
+        let Ok(inspect) = probe::query(h, "inspect", &V::Null, &V::Null, 1500) else {
             self.avoid_provider(child);
             return None;
         };

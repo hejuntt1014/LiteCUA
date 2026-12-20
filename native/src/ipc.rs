@@ -180,7 +180,7 @@ fn auxiliary(q: &V) -> R {
         if !busy() {
             return Err(err("not_started"));
         }
-        if start.elapsed() > Duration::from_millis(if image { 3000 } else { 350 }) {
+        if start.elapsed() > Duration::from_millis(if image { 9000 } else { 1500 }) {
             return Err(err("worker_busy"));
         }
         sleep(10)
@@ -318,27 +318,43 @@ fn send_once(q: &V) -> R {
         if cmd == "peek" {
             return Ok(json!({"ok":true,"code":"waiting"}));
         }
-        if start.elapsed() > Duration::from_secs(7) {
+        if start.elapsed() > QUEUE {
             return Err(err("worker_busy"));
         }
         sleep(15)
     };
     exchange(conn, &q)
 }
+// Callers give up after about 20 seconds. Leave room for the action itself, so
+// queued input never lands after its caller has reported a failure.
+const QUEUE: Duration = Duration::from_secs(10);
 #[cfg(feature = "hermes")]
 pub fn remote(path: &str, q: &V) -> R {
     let start = Instant::now();
+    let mut seen = start;
+    let mut occupied = false;
     loop {
-        if let Ok(f) = fs::OpenOptions::new()
+        let failure = match fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
             .open(path)
         {
-            return exchange(f, q);
+            Ok(f) => return exchange(f, q),
+            Err(e) => e,
+        };
+        // The engine serves one request at a time. A busy pipe means it is
+        // still on an earlier one, not that it has gone.
+        if failure.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+            occupied = true;
+            seen = Instant::now();
         }
-        if start.elapsed().as_millis() > if q["tool"] == "$status" { 220 } else { 1800 } {
+        let status = text(q, "tool") == "$status";
+        if seen.elapsed().as_millis() > if status { 220 } else { 1800 } {
             return Err(err("not_running"));
+        }
+        if occupied && start.elapsed() > if status { Duration::from_millis(220) } else { QUEUE } {
+            return Err(err("worker_busy"));
         }
         sleep(12)
     }
@@ -472,6 +488,7 @@ pub fn worker() {
         });
         drop(s);
         drop(mutex);
+        focus::see_off();
         pad::wait_for_release();
     }
 }

@@ -171,11 +171,111 @@ fn send_keys(keys: &[(u16, u16, u32)]) -> R<()> {
 fn extended(k: u16) -> bool {
     matches!(k, 33..=40 | 45 | 46)
 }
+// A posted WM_KEYDOWN does not update the receiver's keyboard state, so the
+// app reads its shortcut modifiers as released. Sharing input state with the
+// receiver's thread lets us mark the modifiers held only while the posted
+// chord is processed, without moving focus or touching the physical keyboard.
+struct SharedKeys {
+    me: u32,
+    thread: u32,
+    mods: Vec<usize>,
+}
+impl SharedKeys {
+    fn hold(child: H, mods: &[u16]) -> R<Self> {
+        unsafe {
+            let thread = GetWindowThreadProcessId(child as HWND, null_mut());
+            let me = GetCurrentThreadId();
+            if thread == 0 || AttachThreadInput(me, thread, 1) == 0 {
+                return Err(err("input_rejected"));
+            }
+            let mut state = [0u8; 256];
+            GetKeyboardState(state.as_mut_ptr());
+            let mut held = vec![];
+            for &m in mods {
+                let side = match m { 16 => 160, 17 => 162, _ => 164 };
+                for k in [m as usize, side] {
+                    if state[k] & 0x80 == 0 {
+                        state[k] |= 0x80;
+                        held.push(k);
+                    }
+                }
+            }
+            SetKeyboardState(state.as_ptr());
+            Ok(Self { me, thread, mods: held })
+        }
+    }
+}
+impl Drop for SharedKeys {
+    fn drop(&mut self) {
+        unsafe {
+            // Release only what we pressed; anything the person pressed meanwhile stays.
+            let mut state = [0u8; 256];
+            GetKeyboardState(state.as_mut_ptr());
+            for &k in &self.mods {
+                state[k] &= !0x80;
+            }
+            SetKeyboardState(state.as_ptr());
+            AttachThreadInput(self.me, self.thread, 0);
+        }
+    }
+}
+// Wait until the receiver's thread takes messages again. A sent message is handled the next
+// time it reads its queue, so twice in a row, a moment apart, means the posted keys before
+// them have been read too. A hung window gives up after the timeout and the chord goes on.
+fn drained(child: H) {
+    for _ in 0..2 {
+        let mut out = 0;
+        unsafe {
+            SendMessageTimeoutW(child as HWND, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 5000, &mut out);
+        }
+        sleep(30);
+    }
+}
+fn message_chord(child: H, h: H, mods: &[u16], key: u16, stamp: &binding::Tag) -> R<()> {
+    // A shortcut the person is physically holding would mix into ours.
+    if [16, 17, 18, 91, 92].iter().any(|&k| unsafe { GetAsyncKeyState(k) } < 0) {
+        return fail("input_busy", "A shortcut key is held. No input was sent.");
+    }
+    let alt = mods.contains(&18);
+    let (down, up) = if alt { (WM_SYSKEYDOWN, WM_SYSKEYUP) } else { (WM_KEYDOWN, WM_KEYUP) };
+    let lp = |k: u16, release: bool| {
+        let base = 1
+            | ((unsafe { MapVirtualKeyW(k as _, 0) } as isize) << 16)
+            | if extended(k) { 1 << 24 } else { 0 }
+            | if alt { 1 << 29 } else { 0 };
+        if release { base | 0xc0000000 } else { base }
+    };
+    let _shared = SharedKeys::hold(child, mods)?;
+    for &m in mods {
+        post(child, down, m as _, lp(m, false))?;
+    }
+    post(child, down, key as _, lp(key, false))?;
+    // The receiver reads the shared state when it handles the key, not when we post it.
+    // A receiver still busy with an earlier click handles the key late; released modifiers
+    // would then turn Ctrl+V into a typed "v". Keep them held until it is back in its loop.
+    drained(child);
+    sleep(150);
+    let live = stamp.live() && root(child) == h;
+    post(child, up, key as _, lp(key, true))?;
+    for &m in mods.iter().rev() {
+        post(child, up, m as _, lp(m, true))?;
+    }
+    drained(child);
+    sleep(100);
+    if !live {
+        return Err(err("target_changed"));
+    }
+    Ok(())
+}
 fn key_child(h: H, clicked: H) -> R<H> {
     if !binding::enabled(h) {
         return Err(err("target_unavailable"));
     }
-    let focused = binding::gui(h)?.hwndFocus as H;
+    let mut focused = binding::gui(h)?.hwndFocus as H;
+    // A fresh click inside this window still names the recipient.
+    if clicked != 0 && binding::sibling_focus(h, focused) {
+        focused = 0;
+    }
     if focused != 0 && (root(focused) != h || pid(focused) != pid(h) || !binding::enabled(focused))
     {
         return Err(err("focus_elsewhere"));
@@ -205,6 +305,7 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
         }
         Ok(())
     };
+    let mut restored = None;
     if q["action"] == "type" {
         let s = text(q, "text");
         if s.is_empty() || s.len() > 16384 || s.contains('\0') {
@@ -228,12 +329,26 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
             }
         }
     } else {
-        let keys = keys(text(q, "key"))?;
+        let paste = q["action"] == "paste";
+        let keys = if paste { vec![17, 86] } else { keys(text(q, "key"))? };
+        let mut lent = if paste {
+            Some(clipboard::Borrow::put(&clipboard::Content::from(q)?, h)?)
+        } else {
+            None
+        };
+        let mut sending = || lent.as_mut().map(clipboard::Borrow::sent);
         if !physical && keys.len() > 1 {
-            return Err(err("foreground_required"));
-        }
-        verify()?;
-        if physical {
+            let (key, mods) = keys.split_last().unwrap();
+            if mods.iter().any(|m| !matches!(m, 16 | 17 | 18)) || matches!(key, 16 | 17 | 18) {
+                return Err(err("foreground_required"));
+            }
+            verify()?;
+            *attempted = true;
+            sending();
+            message_chord(child, h, mods, *key, &stamp)?;
+            guard()?;
+        } else if physical {
+            verify()?;
             let chord: Vec<_> = keys
                 .iter()
                 .map(|&k| {
@@ -250,8 +365,10 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
                 .collect();
             free_hands(&keys)?;
             *attempted = true;
+            sending();
             send_keys(&chord)?;
         } else {
+            verify()?;
             let k = keys[0];
             let lp = 1
                 | ((unsafe { MapVirtualKeyW(k as _, 0) } as isize) << 16)
@@ -265,11 +382,24 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
             post(child, WM_KEYUP, k as _, lp | 0xc0000000)?;
             guard()?;
         }
+        if let Some(lent) = lent {
+            restored = Some(lent.finish()?);
+        }
     }
     sleep(115);
-    Ok(
-        json!({"ok":true,"route":if physical{"foreground"}else{"window_message"},"effect":"unverified"}),
-    )
+    let mut reply =
+        json!({"ok":true,"route":if physical{"foreground"}else{"window_message"},"effect":"unverified"});
+    if let Some(back) = restored {
+        let back: clipboard::Returned = back;
+        // false: the person copied something new while we pasted, or the target never read ours.
+        reply["clipboard_restored"] = json!(back.restored);
+        if !back.read {
+            // The target did not take the paste in time; our content stays on the clipboard.
+            reply["clipboard_read"] = json!(false);
+            reply["effect"] = json!("not_seen");
+        }
+    }
+    Ok(reply)
 }
 pub fn keys(s: &str) -> R<Vec<u16>> {
     let mut v = vec![];
@@ -679,7 +809,7 @@ pub fn gesture(
                         0,
                         caret_point(dest, p),
                         0x23,
-                        300,
+                        2000,
                         &mut val,
                     ) == 0
                     {

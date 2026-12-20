@@ -10,6 +10,8 @@ static TITLE: Mutex<String> = Mutex::new(String::new());
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static SESSION: OnceLock<String> = OnceLock::new();
 static NORMAL: Mutex<Option<Rect>> = Mutex::new(None);
+// The owning chat's task list: (0 pending, 1 in progress, 2 done; depth; text).
+static TASKS: Mutex<Vec<(u8, u8, String)>> = Mutex::new(Vec::new());
 pub fn session(label: &str) {
     let _ = SESSION.set(label.into());
 }
@@ -67,6 +69,112 @@ fn header_wash(source: &[u8], base: u32) -> Vec<u8> {
         out.push(255);
     }
     out
+}
+/// Lite sends "tasks <json>" lines on stdin after the tint whenever the list changes.
+#[cfg(feature = "hermes")]
+pub fn tasks() {
+    if env::var("LITE_PREVIEW_TASKS").as_deref() != Ok("1") {
+        return;
+    }
+    thread::spawn(|| {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            let Some(list) = line
+                .strip_prefix("tasks ")
+                .and_then(|s| serde_json::from_str::<V>(s).ok())
+            else {
+                continue;
+            };
+            let rows: Vec<(u8, u8, String)> = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(200)
+                .filter_map(|t| {
+                    let state = match t["status"].as_str()? {
+                        "pending" => 0,
+                        "in_progress" => 1,
+                        "completed" => 2,
+                        _ => return None,
+                    };
+                    let text = t["content"].as_str()?.chars().filter(|c| !c.is_control());
+                    Some((state, num(t, "depth").clamp(0, 3) as u8, text.take(160).collect()))
+                })
+                .collect();
+            let before = wanted_strip(&TASKS.lock().unwrap());
+            let after = wanted_strip(&rows);
+            *TASKS.lock().unwrap() = rows;
+            // Grow the window by the strip instead of shrinking the screen image.
+            if after != before {
+                hud::grow(after - before);
+            }
+            hud::refresh();
+        }
+    });
+}
+const TASK_ROW: i32 = 21;
+const TASK_HEAD: i32 = 24;
+// Rows of the task strip that fit while the screen image keeps a usable size.
+fn task_rows(r: Rect) -> Option<usize> {
+    let tasks = TASKS.lock().unwrap();
+    if tasks.is_empty() || !question().is_empty() {
+        return None;
+    }
+    let open = tasks.iter().filter(|t| t.0 < 2).count();
+    let room = (r.h - ui(28 + 5 + 120 + TASK_HEAD + 8)) / ui(TASK_ROW);
+    Some(open.min(3).min(room.max(0) as usize))
+}
+fn wanted_strip(tasks: &[(u8, u8, String)]) -> i32 {
+    let open = tasks.iter().filter(|t| t.0 < 2).count().min(3) as i32;
+    if tasks.is_empty() { 0 } else { ui(TASK_HEAD + 8) + open * ui(TASK_ROW) }
+}
+fn task_strip(r: Rect) -> i32 {
+    task_rows(r).map_or(0, |rows| ui(TASK_HEAD + 8) + rows as i32 * ui(TASK_ROW))
+}
+unsafe fn draw_tasks(dc: HDC, r: Rect, cn: bool) {
+    let Some(rows) = task_rows(r) else { return };
+    let tasks = TASKS.lock().unwrap().clone();
+    let top = r.h - task_strip(r);
+    fill(dc, Rect { x: ui(5), y: top, w: r.w - ui(10), h: 1 }, color(3));
+    let done = tasks.iter().filter(|t| t.0 == 2).count();
+    let open = tasks.len() - done;
+    let head = if open == 0 {
+        if cn { format!("任务清单 · 全部完成 {done}/{}", tasks.len()) } else { format!("Tasks · all done {done}/{}", tasks.len()) }
+    } else if cn {
+        format!("任务清单 · 已完成 {done}/{} · 剩 {open} 项", tasks.len())
+    } else {
+        format!("Tasks · {done}/{} done · {open} left", tasks.len())
+    };
+    let y = top + ui(4);
+    glyph::draw(dc, "status", color(if open == 0 { 5 } else { 6 }), ui(19), y + ui(TASK_HEAD) / 2);
+    label(dc, Rect { x: ui(32), y, w: r.w - ui(48), h: ui(TASK_HEAD) }, &head, color(1), 12, false);
+    // What is being done first, then what is still waiting.
+    let mut shown: Vec<_> = tasks.iter().filter(|t| t.0 == 1).chain(tasks.iter().filter(|t| t.0 == 0)).collect();
+    let hidden = shown.len().saturating_sub(rows);
+    shown.truncate(rows);
+    for (i, (state, depth, text)) in shown.into_iter().enumerate() {
+        let y = top + ui(4 + TASK_HEAD) + i as i32 * ui(TASK_ROW);
+        let cx = ui(19) + *depth as i32 * ui(12);
+        let cy = y + ui(TASK_ROW) / 2;
+        let rad = ui(4);
+        let pen = CreatePen(PS_SOLID, ui(1).max(1), color(if *state == 1 { 5 } else { 2 }));
+        let brush = if *state == 1 { CreateSolidBrush(color(5)) } else { GetStockObject(NULL_BRUSH) as HBRUSH };
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, brush);
+        Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
+        SelectObject(dc, old_pen);
+        SelectObject(dc, old_brush);
+        DeleteObject(pen);
+        if *state == 1 {
+            DeleteObject(brush);
+        }
+        let mut line = text.clone();
+        if i + 1 == rows && hidden > 0 {
+            line = if cn { format!("{line}（另有 {hidden} 项）") } else { format!("{line} (+{hidden} more)") };
+        }
+        let x = cx + ui(12);
+        label(dc, Rect { x, y, w: r.w - x - ui(14), h: ui(TASK_ROW) }, &line, color(if *state == 1 { 1 } else { 2 }), 12, false);
+    }
 }
 fn question() -> &'static str {
     QUESTION.get_or_init(|| env::var("LITE_PREVIEW_QUESTION").unwrap_or_default())
@@ -449,10 +557,11 @@ pub unsafe fn paint(
                 return;
             }
             let bar = ui(28);
+            let low = ui(5) + task_strip(r);
             let scale =
-                ((r.w - ui(10)) as f64 / b.w as f64).min((r.h - bar - ui(5)) as f64 / b.h as f64);
+                ((r.w - ui(10)) as f64 / b.w as f64).min((r.h - bar - low) as f64 / b.h as f64);
             let x = (r.w - (scale * b.w as f64) as i32) / 2;
-            let y = bar + (r.h - bar - ui(5) - (scale * b.h as f64) as i32) / 2;
+            let y = bar + (r.h - bar - low - (scale * b.h as f64) as i32) / 2;
             let tip = (
                 x + ((pt.0 - b.x) as f64 * scale).round() as i32,
                 y + ((pt.1 - b.y) as f64 * scale).round() as i32,
@@ -630,11 +739,12 @@ unsafe fn render(dc: HDC, h: HWND, source: Option<display::Screen>, r: Rect, mov
             .any(|d| d.name == s.name && d.b == s.b && !d.primary)
     }) {
         let b = s.b;
+        let low = ui(5) + task_strip(r);
         let scale =
-            ((r.w - ui(10)) as f64 / b.w as f64).min((r.h - bar - ui(5)) as f64 / b.h as f64);
+            ((r.w - ui(10)) as f64 / b.w as f64).min((r.h - bar - low) as f64 / b.h as f64);
         let (width, height) = ((scale * b.w as f64) as i32, (scale * b.h as f64) as i32);
         let x = (r.w - width) / 2;
-        let y = bar + (r.h - bar - ui(5) - height) / 2;
+        let y = bar + (r.h - bar - low - height) / 2;
         frame_cache::draw(
             dc,
             b,
@@ -647,6 +757,7 @@ unsafe fn render(dc: HDC, h: HWND, source: Option<display::Screen>, r: Rect, mov
             moving,
         );
     }
+    draw_tasks(dc, r, cn);
     HINT.with(|cell| {
         let mut hint = cell.borrow_mut();
         if hover != hint.0 {

@@ -20,6 +20,7 @@ use windows_sys::Win32::{
 mod backend;
 mod binding;
 mod chrome;
+mod clipboard;
 mod contact;
 mod desktop;
 mod display;

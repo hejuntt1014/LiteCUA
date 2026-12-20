@@ -217,7 +217,7 @@
     },
     {
       "name": "act",
-      "description": "Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first.",
+      "description": "Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first. paste puts text, an image or files on the clipboard, presses Ctrl+V in the clicked field, then restores what the clipboard held before.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -232,6 +232,7 @@
               "type",
               "invoke",
               "key",
+              "paste",
               "right_click",
               "double_click",
               "toggle",
@@ -296,7 +297,18 @@
           },
           "key": {
             "type": "string",
-            "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. Explicit foreground also accepts letters, digits and Ctrl/Alt/Shift combinations."
+            "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12, or one of these with Ctrl, Alt or Shift such as Ctrl+V. Click the field first. Explicit foreground also accepts Win combinations."
+          },
+          "image": {
+            "type": "string",
+            "description": "paste: absolute path of an image file to paste. Use text instead to paste text."
+          },
+          "files": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 32,
+            "description": "paste: absolute paths of files to paste as attachments, as if copied in Explorer."
           },
           "after": {
             "type": "string",
@@ -401,6 +413,7 @@
                     "type",
                     "invoke",
                     "key",
+                    "paste",
                     "right_click",
                     "double_click",
                     "toggle",
@@ -450,7 +463,18 @@
                 },
                 "key": {
                   "type": "string",
-                  "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. Explicit foreground also accepts letters, digits and Ctrl/Alt/Shift combinations."
+                  "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12, or one of these with Ctrl, Alt or Shift such as Ctrl+V. Click the field first. Explicit foreground also accepts Win combinations."
+                },
+                "image": {
+                  "type": "string",
+                  "description": "paste: absolute path of an image file to paste. Use text instead to paste text."
+                },
+                "files": {
+                  "type": "array",
+                  "items": {"type": "string"},
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "description": "paste: absolute paths of files to paste as attachments, as if copied in Explorer."
                 },
                 "value": {
                   "type": "string",

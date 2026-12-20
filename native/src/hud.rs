@@ -18,6 +18,27 @@ pub fn refresh() {
         }
     }
 }
+/// Change the preview window's height by `delta`, keeping it on its screen.
+pub fn grow(delta: i32) {
+    let h = VIEW.load(Ordering::Acquire) as HWND;
+    if h.is_null() || delta == 0 {
+        return;
+    }
+    unsafe {
+        if IsZoomed(h) != 0 || IsIconic(h) != 0 {
+            return;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(h, &mut r);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info);
+        let area = info.rcWork;
+        let height = (r.bottom - r.top + delta).min(area.bottom - area.top);
+        let top = r.top.min(area.bottom - height).max(area.top);
+        SetWindowPos(h, null_mut(), r.left, top, r.right - r.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
 static WATCH: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "hermes")]
 pub fn watch(s: Option<display::Screen>) {
@@ -403,6 +424,7 @@ unsafe fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        focus::tick();
         let work = SOURCE.lock().unwrap().is_some();
         if !work && !view.is_null() && WATCH.load(Ordering::Acquire) {
             VIEW.store(0, Ordering::Release);

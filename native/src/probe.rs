@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use windows::{
     Win32::{System::Com::*, UI::Accessibility::*},
     core::BSTR,
@@ -6,6 +7,7 @@ use windows::{
 
 // A provider can block in COM or WM_PRINT indefinitely. Keep the desktop owner
 // responsive and discard timed-out work without ever replaying the action.
+pub const PATIENT: u64 = 9000;
 fn run(q: V, ms: u64) -> R<Vec<u8>> {
     let mut p = sub()
         .arg("--probe")
@@ -15,7 +17,7 @@ fn run(q: V, ms: u64) -> R<Vec<u8>> {
         .map_err(sys)?;
     let mut stdout = p.stdout.take().unwrap();
     let mut input = p.stdin.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let answer = (|| -> io::Result<_> {
             writeln!(input, "{q}")?;
@@ -26,7 +28,17 @@ fn run(q: V, ms: u64) -> R<Vec<u8>> {
         })();
         let _ = tx.send(answer);
     });
-    let out = rx.recv_timeout(Duration::from_millis(ms));
+    // Starting the helper can take seconds on a busy computer. Allow for that,
+    // but give up as soon as the user stops the task.
+    let start = Instant::now();
+    let out = loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Err(RecvTimeoutError::Timeout)
+                if start.elapsed() < Duration::from_millis(ms)
+                    && (start.elapsed() < Duration::from_secs(2) || !hud::stopped()) => {}
+            out => break out,
+        }
+    };
     if out.is_err() {
         let _ = p.kill();
     }
@@ -46,7 +58,7 @@ pub fn screenshot(h: H, b: Rect, full: bool) -> R<Image> {
     }
     let data = run(
         json!({"op":"pixels","window":h,"pid":pid(h),"full":full}),
-        2300,
+        PATIENT,
     )
     .map_err(|_| err("capture_timeout"))?;
     if !b.valid() || data.len() != (b.w * b.h * 4) as usize {
@@ -372,7 +384,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                     (op == "type") as _,
                     wide(s).as_ptr() as _,
                     SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
-                    1100,
+                    4000,
                     &mut result,
                 ) == 0
                 {

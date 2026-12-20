@@ -131,7 +131,8 @@ impl Gesture {
     pub fn report(&self) -> V {
         let same =
             || binding::gui(self.receiver).is_ok_and(|s| s.hwndCapture as H == self.receiver);
-        for _ in 0..12 {
+        // A slow app releases capture only once it has handled the press.
+        for _ in 0..80 {
             if !same() {
                 break;
             }

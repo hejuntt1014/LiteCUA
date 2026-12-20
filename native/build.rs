@@ -4,6 +4,7 @@ fn main() {
         println!("cargo:rustc-cfg=litedisplay");
     }
     println!("cargo:rerun-if-changed=app.rc");
+    println!("cargo:rerun-if-changed=litecua.manifest");
     println!("cargo:rerun-if-changed=../assets/litecua.ico");
     embed_resource::compile("app.rc", embed_resource::NONE)
         .manifest_required()

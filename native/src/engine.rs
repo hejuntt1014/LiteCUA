@@ -8,6 +8,7 @@ pub const INPUTS: &[&str] = &[
     "double_click",
     "drag",
     "key",
+    "paste",
     "type",
     "scroll",
     "invoke",
@@ -78,6 +79,10 @@ impl Session {
         hud::hide();
         self.transients.clear();
         self.routes.reset();
+        if let Some(work) = &self.work {
+            let moved = self.targets.values().filter(|t| t.moved).map(|t| t.h);
+            focus::part(work, moved.collect());
+        }
         self.targets.clear();
         self.seen.clear();
         self.clicked.clear();
@@ -110,7 +115,7 @@ impl Session {
         #[cfg(litedisplay)]
         let (installed, version) = (backend::installed(), None::<String>);
         let engine = "2.0.23";
-        let status = json!({"ok":true,"version":engine,"engine_version":engine,"driver_version":version,"display_backend":backend::NAME,"running":!self.session.is_empty(),"driver_installed":installed,"pointer_mode":if self.shared{"shared"}else{"independent"},"display_active":self.work.is_some(),"displays":screens,"windows":entries,"paused":self.paused,"route":if self.work.is_some(){"work"}else{"main"},"pad_assist":pad::available(),"foreground_entries":focus::count(),"routing":self.routes.summary(),"capabilities":{"window_capture":true,"action_observation":true,"action_sequence":true,"background_sequence":true,"task_control":true,"live_preview":true,"inspect_image":true,"inspect_tree":true,"foreground_input":env::var_os("LITE_CONTROL_SESSION").is_none(),"control_patterns":true,"virtual_display":true,"display_actions":["observe","capture","select","click","hover","scroll","drag","right_click","double_click","type","key","sequence"],"work_pointer":true,"mixed_windows":true,"touchpad_assist":true,"touchpad_gestures":true,"independent_pointer":true,"actions":INPUTS,"sequence":true,"inspect":true,"tree":true,"feedback":true}});
+        let status = json!({"ok":true,"version":engine,"engine_version":engine,"driver_version":version,"display_backend":backend::NAME,"running":!self.session.is_empty(),"driver_installed":installed,"pointer_mode":if self.shared{"shared"}else{"independent"},"display_active":self.work.is_some(),"displays":screens,"windows":entries,"paused":self.paused,"route":if self.work.is_some(){"work"}else{"main"},"pad_assist":pad::available(),"foreground_entries":focus::count(),"foreground_returned":focus::returned(),"routing":self.routes.summary(),"capabilities":{"window_capture":true,"action_observation":true,"action_sequence":true,"background_sequence":true,"task_control":true,"live_preview":true,"inspect_image":true,"inspect_tree":true,"foreground_input":env::var_os("LITE_CONTROL_SESSION").is_none(),"control_patterns":true,"virtual_display":true,"display_actions":["observe","capture","select","click","hover","scroll","drag","right_click","double_click","type","key","paste","sequence"],"work_pointer":true,"mixed_windows":true,"touchpad_assist":true,"touchpad_gestures":true,"independent_pointer":true,"actions":INPUTS,"sequence":true,"inspect":true,"tree":true,"feedback":true}});
         #[cfg(litedisplay)]
         let status = {
             let mut value = status;
@@ -186,11 +191,12 @@ impl Session {
             if to == "virtual" {
                 #[cfg(litedisplay)]
                 self.surface.placed(h);
-                present(h)
+                present(h);
+                focus::step_aside(h, &dest.name);
             }
         }
         let moved = t.moved;
-        focus::track(&self.targets);
+        focus::track(&self.targets, self.work.as_ref());
         chrome::update(
             false,
             self.targets
@@ -207,6 +213,7 @@ impl Session {
             .get_mut(&h)
             .ok_or_else(|| err("not_attached"))?;
         let primary = q["display"] == "primary";
+        let moved = t.moved;
         if primary
             && (t.pid != num(q, "pid") as u32
                 || !t.live()
@@ -230,7 +237,10 @@ impl Session {
             t.restore()
         }
         self.targets.remove(&h);
-        focus::track(&self.targets);
+        focus::track(&self.targets, self.work.as_ref());
+        if let Some(work) = self.work.as_ref().filter(|_| moved) {
+            focus::part(work, vec![h]);
+        }
         self.seen.clear();
         self.clicked.clear();
         hud::clear();
@@ -338,6 +348,30 @@ impl Session {
             .filter(|w| !old.contains(w))
             .collect()
     }
+    // Web-based editors move keyboard focus asynchronously after a click, so
+    // characters sent in the same burst can arrive before the editor accepts
+    // them. Wait for the clicked window to stop repainting before typing.
+    fn settle_after_click(&self, h: H, seen: &Seen) -> R<()> {
+        let started = Instant::now();
+        let mut last: Option<Vec<u8>> = None;
+        let mut calm = 0;
+        sleep(120);
+        while started.elapsed() < Duration::from_millis(1500) {
+            tasks::boundary(&self.life)?;
+            let now = self.surface.pixels(h, seen.b)?.data;
+            if last.as_ref() == Some(&now) {
+                calm += 1;
+                if calm >= 2 && started.elapsed() >= Duration::from_millis(250) {
+                    break;
+                }
+            } else {
+                calm = 0;
+            }
+            last = Some(now);
+            sleep(60);
+        }
+        Ok(())
+    }
     // A slider may leave a transient value label behind when released.
     // Wait only between pointer steps in the same batch. Never discard a
     // changed stack or replay a gesture, even when the popup looks harmless.
@@ -444,7 +478,7 @@ impl Session {
             v["target"] = info(h, false, self.targets[&h].moved)
         }
         if inspect {
-            let controls = probe::query(h, "inspect", q, &V::Null, 3500)?;
+            let controls = probe::query(h, "inspect", q, &V::Null, probe::PATIENT)?;
             v["fields"] = controls["fields"].clone();
             if flag(q, "tree") {
                 v["tree"] = controls["tree"].clone()
@@ -610,7 +644,7 @@ impl Session {
         request["_target"] = json!(self.targets[&h].tag.token());
         request["_pause"] = json!(ipc::pause_name(&self.session));
         request["_bounds"] = client(h).json();
-        let reply = probe::query(h, op, &request, field, 3000);
+        let reply = probe::query(h, op, &request, field, probe::PATIENT);
         if let Some(p) = pulse {
             hud::mark(p, false, work)
         }
@@ -820,7 +854,7 @@ impl Session {
             }
             return Ok(outcome);
         }
-        let clicked = if matches!(op, "key" | "type")
+        let clicked = if matches!(op, "key" | "type" | "paste")
             && q.get("field").is_none()
             && q["via"] != "foreground"
         {
@@ -858,7 +892,7 @@ impl Session {
                 if field["role"] != "edit" {
                     return Err(err("invalid_entries"));
                 }
-                if probe::query(h, "read", row, field, 2500)?["text"] != "" {
+                if probe::query(h, "read", row, field, probe::PATIENT)?["text"] != "" {
                     return Err(err("occupied_field"));
                 }
             }
@@ -904,7 +938,7 @@ impl Session {
             let field = if let Some(f) = find(&seen.fields).or_else(|| cached.clone()) {
                 f
             } else {
-                let all = probe::query(dest, "inspect", &V::Null, &V::Null, 3000)?;
+                let all = probe::query(dest, "inspect", &V::Null, &V::Null, probe::PATIENT)?;
                 find(&all["fields"]).ok_or_else(|| err("target_changed"))?
             };
             self.check(h, seen)?;
@@ -919,7 +953,7 @@ impl Session {
             });
             return Ok(v);
         }
-        if !matches!(op, "key" | "type") {
+        if !matches!(op, "key" | "type" | "paste") {
             return Err(err("unknown_field"));
         }
         if self.work_target(dest) && q["via"] == "foreground" {
@@ -1031,6 +1065,9 @@ impl Session {
             if op == "key" {
                 input::keys(text(s, "key"))?;
             }
+            if op == "paste" {
+                clipboard::Content::from(s)?;
+            }
             if flag(s, "gesture-panel")
                 && (!flag(s, "motion-stats")
                     || many
@@ -1117,6 +1154,11 @@ impl Session {
         if !matches!(cmd, "read" | "cursor") {
             self.seen.clear();
         }
+        let _shield = self
+            .work
+            .as_ref()
+            .filter(|_| !matches!(cmd, "read" | "cursor"))
+            .map(|s| focus::Shield::raise(s, &self.targets));
         let mut results = vec![];
         let mut error = None;
         let mut settle_budget = Duration::from_millis(1500);
@@ -1136,13 +1178,21 @@ impl Session {
                     && matches!(text(s, "action"), "drag" | "click")
                 {
                     self.settle_after_drag(h, seen, &mut settle_budget)?;
+                } else if i > 0
+                    && h != 0
+                    && s.get("delay_ms").is_none()
+                    && matches!(text(&steps[i - 1], "action"), "click" | "double_click")
+                    && matches!(text(s, "action"), "type" | "key" | "paste")
+                {
+                    self.settle_after_click(h, seen)?;
+                    self.check(h, seen)?;
                 } else {
                     self.check(h, seen)?;
                 }
                 let modal_parent = if self.work.is_some()
                     && matches!(
                         text(s, "action"),
-                        "click" | "key" | "invoke" | "double_click"
+                        "click" | "key" | "paste" | "invoke" | "double_click"
                     ) {
                     let candidate = if h != 0 {
                         h
@@ -1321,8 +1371,9 @@ impl Session {
             self.pending_popup = Some(pending);
         }
     }
-    // Some Qt dialogs have no GW_OWNER. Only follow a newly blocked window
-    // and one unambiguous interactive popup, never another existing document.
+    // Some Qt dialogs have no GW_OWNER. Follow a newly blocked window's dialog,
+    // or the single new window the same app opened from a work-screen click
+    // (a detached chat or a viewer), never another existing document.
     fn follow_modal(
         &mut self,
         h: H,
@@ -1332,14 +1383,15 @@ impl Session {
         stamp: Option<u32>,
     ) -> Option<H> {
         let work = self.work.clone()?;
-        if unsafe { IsWindowEnabled(h as HWND) != 0 } || pid(h) != p {
+        if pid(h) != p {
             return None;
         }
         for _ in 0..6 {
             self.life.guard().ok()?;
-            if pid(h) != p || unsafe { IsWindowEnabled(h as HWND) != 0 } || self.area(0).is_err() {
+            if pid(h) != p || self.area(0).is_err() {
                 return None;
             }
+            let blocked = unsafe { IsWindowEnabled(h as HWND) == 0 };
             let children: Vec<_> = windows()
                 .into_iter()
                 .filter(|&w| {
@@ -1355,6 +1407,9 @@ impl Session {
                         return false;
                     }
                     let owner = unsafe { GetWindow(w as HWND, GW_OWNER) as H };
+                    if !blocked {
+                        return owner == 0 || owner == h;
+                    }
                     owner == h
                         || owner == 0
                             && self.targets.values().filter(|t| t.pid == p).count() == 1
@@ -1385,7 +1440,7 @@ impl Session {
                 self.targets.insert(w, target);
                 self.clicked.clear();
                 self.seen.clear();
-                focus::track(&self.targets);
+                focus::track(&self.targets, self.work.as_ref());
                 return Some(w);
             }
             sleep(38);
@@ -1403,7 +1458,7 @@ impl Session {
             }));
         }
         self.targets.retain(|_, t| t.live());
-        focus::track(&self.targets);
+        focus::track(&self.targets, self.work.as_ref());
         match cmd {
             "status" | "displays" | "peek" => {
                 let mut v = self.status();
@@ -1437,7 +1492,7 @@ impl Session {
                 }
                 if matches!(cmd, "takeback" | "return-all") {
                     self.targets.clear();
-                    focus::track(&self.targets);
+                    focus::track(&self.targets, self.work.as_ref());
                 }
                 return Ok(self.status());
             }
