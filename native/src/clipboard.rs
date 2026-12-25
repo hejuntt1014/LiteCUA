@@ -7,8 +7,9 @@
 //! Our content is offered with delayed rendering, so Windows tells us when the
 //! target reads it, and other programs watching the clipboard never see it. A busy target can read the clipboard many seconds after the
 //! paste keys; restoring before that read would paste the person's own content
-//! into the target. So the saved content comes back only after the target has
-//! read ours, and a target that never reads keeps our content on the clipboard.
+//! into the target. So the saved content comes back once the target has read
+//! ours, or has clearly handled the keys without reading. While a target is
+//! still hung, our content stays and the saved content returns afterwards.
 use super::*;
 use std::{cell::{Cell, RefCell}, thread::sleep as wait};
 use windows_sys::Win32::System::{DataExchange::*, Memory::*};
@@ -64,16 +65,22 @@ impl Content {
     }
 }
 
-// How long a busy target may take to read the clipboard after the paste keys.
-const READ_WAIT: Duration = Duration::from_secs(20);
+// How long a hung target may take to read the clipboard after the paste keys,
+// and how long one that answers messages may.
+const READ_WAIT: Duration = Duration::from_secs(12);
+const IDLE_WAIT: Duration = Duration::from_secs(4);
 
 thread_local! {
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
     // Formats offered but not yet rendered.
     static PENDING: RefCell<Vec<(u32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
-    static TARGET: Cell<u32> = const { Cell::new(0) };
+    static TARGET: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static SENT: Cell<bool> = const { Cell::new(false) };
     static READ: Cell<bool> = const { Cell::new(false) };
+    // The reader opened the clipboard without a window, so its process is unknown.
+    static UNNAMED: Cell<bool> = const { Cell::new(false) };
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LATE: RefCell<Option<(Saved, H, Instant)>> = const { RefCell::new(None) };
 }
 // SetClipboardData needs an owner window once the clipboard is emptied; it also
 // receives the render requests.
@@ -100,11 +107,17 @@ unsafe extern "system" fn owner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             if !reader.is_null() {
                 GetWindowThreadProcessId(reader, &mut pid);
             }
+            ASKED.set(Some(Instant::now()));
             // Only the target gets our content, and only after the paste keys. Anyone else,
             // such as a clipboard manager or an input method, gets nothing: the format stays
-            // delayed, so the target's own read still reaches us.
-            if SENT.get() && pid == TARGET.get() {
-                READ.set(true);
+            // delayed, so the target's own read still reaches us. Chromium opens the
+            // clipboard without naming a window; watchers have had their turn by then.
+            if SENT.get() && (reader.is_null() || TARGET.with(|t| t.borrow().contains(&pid))) {
+                if reader.is_null() {
+                    UNNAMED.set(true);
+                } else {
+                    READ.set(true);
+                }
                 render(Some(w as u32));
             }
             0
@@ -149,6 +162,44 @@ fn pump(until: Instant, done: impl Fn() -> bool) {
         }
         let ms = (until - now).as_millis().min(50) as u32;
         unsafe { MsgWaitForMultipleObjects(0, null(), 0, ms, QS_SENDMESSAGE | QS_POSTMESSAGE) };
+    }
+}
+fn ours() -> bool {
+    unsafe { GetClipboardOwner() == owner() }
+}
+// Clipboard watchers open it as soon as it changes, and many editors give up on the
+// first failed open. Let the watchers finish before sending the paste keys.
+fn quiet() {
+    let started = Instant::now();
+    let busy = Cell::new(started);
+    pump(started + Duration::from_millis(1500), || {
+        if !unsafe { GetOpenClipboardWindow() }.is_null() {
+            busy.set(Instant::now());
+        }
+        let last = ASKED.get().map_or(busy.get(), |t| t.max(busy.get()));
+        started.elapsed() >= Duration::from_millis(320) && last.elapsed() >= Duration::from_millis(140)
+    });
+}
+fn answers(h: H) -> bool {
+    let mut out = 0;
+    unsafe { SendMessageTimeoutW(h as HWND, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, &mut out) != 0 }
+}
+/// Return the content saved for a target that was hung when its paste ended.
+pub fn settle_late(force: bool) {
+    let due = LATE.with(|l| {
+        l.borrow().as_ref().is_some_and(|(_, h, since)| {
+            force || READ.get() || UNNAMED.get() || !ours() || since.elapsed() > IDLE_WAIT && answers(*h)
+        })
+    });
+    if !LATE.with(|l| l.borrow().is_some()) {
+        return;
+    }
+    pump(Instant::now(), || true);
+    if due && let Some((saved, ..)) = LATE.with(|l| l.borrow_mut().take()) {
+        SENT.set(false);
+        if ours() {
+            let _ = saved.restore();
+        }
     }
 }
 struct Open;
@@ -331,21 +382,24 @@ pub struct Borrow {
     saved: Option<Saved>,
     sent: bool,
     files: bool,
+    target: H,
 }
 /// How the loan ended.
 pub struct Returned {
     /// The person's content is back on the clipboard.
     pub restored: bool,
-    /// The target read our content. False after the paste keys means nothing was pasted
-    /// yet; our content stays on the clipboard so a late read still gets it.
+    /// The target read our content. False after the paste keys means nothing was pasted.
     pub read: bool,
 }
 impl Borrow {
     pub fn put(content: &Content, target: H) -> R<Self> {
+        settle_late(true);
         let saved = Saved::take()?;
-        TARGET.set(pid(target));
+        TARGET.set(family(target));
         SENT.set(false);
         READ.set(false);
+        UNNAMED.set(false);
+        ASKED.set(None);
         if owner().is_null() {
             return Err(err("clipboard_rejected"));
         }
@@ -355,39 +409,55 @@ impl Borrow {
             return Err(e);
         }
         let files = matches!(content, Content::Files(_));
-        Ok(Self { saved: Some(saved), sent: false, files })
+        quiet();
+        Ok(Self { saved: Some(saved), sent: false, files, target })
     }
     pub fn sent(&mut self) {
         self.sent = true;
         SENT.set(true);
+    }
+    /// The keys never went out, so nothing will read the content.
+    pub fn unsent(&mut self) {
+        self.sent = false;
+        SENT.set(false);
     }
     pub fn finish(mut self) -> R<Returned> {
         self.give_back()
     }
     fn give_back(&mut self) -> R<Returned> {
         let Some(saved) = self.saved.take() else { return Ok(Returned { restored: true, read: true }) };
-        let ours = || unsafe { GetClipboardOwner() } == owner();
+        let got = || READ.get() || UNNAMED.get();
+        let mut hung = false;
         if self.sent {
-            pump(Instant::now() + READ_WAIT, || READ.get() || !ours());
-            if READ.get() {
+            let started = Instant::now();
+            loop {
+                pump(started + IDLE_WAIT, || got() || !ours());
+                hung = !got() && ours() && !answers(self.target);
+                if !hung || started.elapsed() > READ_WAIT {
+                    break;
+                }
+                pump(Instant::now() + Duration::from_millis(250), || got() || !ours());
+            }
+            if got() {
                 // The rest of the same paste: other formats, or a file copy started from a worker.
-                pump(Instant::now() + Duration::from_millis(if self.files { 3000 } else { 300 }), || false);
+                // An unnamed reader may not have been the target, so give the target longer.
+                let more = if self.files { 3000 } else if READ.get() { 300 } else { 900 };
+                pump(Instant::now() + Duration::from_millis(more), || false);
             }
         }
-        let read = READ.get() || !self.sent;
+        let read = got() || !self.sent;
+        if hung && ours() {
+            // It may still read once it recovers. Keep our content until then.
+            LATE.set(Some((saved, self.target, Instant::now())));
+            return Ok(Returned { restored: false, read: false });
+        }
         SENT.set(false);
         if !ours() {
             // The person copied something new meanwhile, and it stays.
             return Ok(Returned { restored: false, read });
         }
-        if !read {
-            // Render everything so our content outlives this call, and keep it.
-            let _open = Open::new()?;
-            render(None);
-            return Ok(Returned { restored: false, read: false });
-        }
         saved.restore()?;
-        Ok(Returned { restored: true, read: true })
+        Ok(Returned { restored: true, read })
     }
 }
 impl Drop for Borrow {

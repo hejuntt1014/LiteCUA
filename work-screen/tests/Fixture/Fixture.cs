@@ -76,7 +76,7 @@ internal sealed class Fixture : Form
         var endpoint = new Point(260, 206);
         var takeover = new Point(315, 225);
         bool displaced = false;
-        timer.Tick += (_, _) =>
+        void Tick()
         {
             if (File.Exists(Path.Combine(folder, "close")) || DateTime.UtcNow > timeout)
             {
@@ -98,7 +98,7 @@ internal sealed class Fixture : Form
             if (File.Exists(freeze))
             {
                 File.Delete(freeze);
-                Thread.Sleep(8000);
+                Thread.Sleep(12000);
                 File.WriteAllText(Path.Combine(folder, "responsive"), "ready");
             }
             var placement = Path.Combine(folder, "placement");
@@ -154,6 +154,13 @@ internal sealed class Fixture : Form
             });
             File.WriteAllText(path + ".new", text);
             File.Move(path + ".new", path, true);
+        }
+        timer.Tick += (_, _) =>
+        {
+            // The test script may be reading or writing a file right now. An exception
+            // here opens an error dialog, which disables this window. Retry instead.
+            try { Tick(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { dirty = true; }
         };
         timer.Start();
     }

@@ -3,6 +3,8 @@ if ($Pointer) { $Focus=$true }
 $ErrorActionPreference='Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $OutputEncoding=[Text.UTF8Encoding]::new($false)
+# The tool prints UTF-8. Otherwise a non-ASCII path can break the JSON.
+[Console]::OutputEncoding=$OutputEncoding
 $tool=(Resolve-Path -LiteralPath $Bin).Path
 $session='test-'+[Guid]::NewGuid().ToString('N')
 $work=New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot "..\out\$session")
@@ -46,6 +48,8 @@ try {
     $null=Run-Tool start
     $started=$true
     $other= & $tool status --session "other-$session" | ConvertFrom-Json
+    Assert-Condition ($other.ok -and $other.busy -eq $true) 'other session sees busy status'
+    $other= & $tool capture --window $h --session "other-$session" | ConvertFrom-Json
     Assert-Condition ($other.code -eq 'workspace_busy') 'separate sessions'
     $windows=Run-Tool windows --app LiteControlFixture
     Assert-Condition ($windows.windows.window -contains $initial.window) 'discover window'
@@ -110,7 +114,7 @@ try {
     $state=Read-Fixture
     Assert-Condition ($state.downs -eq 1 -and $state.ups -eq 1 -and $state.lastX -eq 103) 'single paired click'
     $o=Run-Tool observe --window $h
-    Check-Error invalid_path drag --window $h --revision $o.revision --path 'M10 12 L40 20 M100 20'
+    Check-Error invalid_path drag --window $h --revision $o.revision --path 'M10 12 M100 20'
     $null=Run-Tool drag --window $h --revision $o.revision --path 'M 45 160 C 100 240 180 115 205 191'
     $state=Read-Fixture
     Assert-Condition ($state.downs -eq 2 -and $state.ups -eq 2 -and $state.moves -gt 10 -and $state.maxY -gt 180 -and $state.lastX -eq 205) 'continuous background SVG stroke'

@@ -78,6 +78,16 @@
           },
           "fit": {
             "type": "boolean"
+          },
+          "raise": {
+            "type": "boolean",
+            "description": "With placement=here, restore a minimized window and bring it above others without activating it. It covers the user's windows, so use it only when they agree."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
           }
         },
         "required": [
@@ -112,6 +122,7 @@
               "window_appeared",
               "window_closed",
               "element_appeared",
+              "element_disappeared",
               "element_enabled"
             ],
             "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
@@ -129,6 +140,12 @@
           "label": {
             "type": "string",
             "description": "Exact accessible name for element conditions."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
           }
         },
         "required": []
@@ -157,7 +174,7 @@
     },
     {
       "name": "inspect",
-      "description": "List controls, actions and states. Use image=true for a PNG with the same revision, labels=true for accessible names, tree=true for the UIA hierarchy including static text.",
+      "description": "List controls, actions and states. Use image=true for a PNG with the same revision, labels=true for accessible names, tree=true for the UIA hierarchy including static text. In a long list or web page, filter with role or name_contains.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -174,6 +191,20 @@
           },
           "tree": {
             "type": "boolean"
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+          },
+          "role": {
+            "type": "string",
+            "description": "Report only these roles, comma-separated, such as Button,Edit,Hyperlink."
+          },
+          "name_contains": {
+            "type": "string",
+            "description": "Report only controls whose accessible name contains this text, ignoring case. Add labels=true to see the names."
           }
         },
         "required": [
@@ -183,7 +214,7 @@
     },
     {
       "name": "read",
-      "description": "Read one inspected text field or visible grid cell. Row and column are zero-based. Limited to 2048 characters.",
+      "description": "Read one inspected text field or visible grid cell. Row and column are zero-based. Some grids count headers as row or column 0, so check cell, the name of the cell that was read. Limited to 2048 characters.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -217,7 +248,7 @@
     },
     {
       "name": "act",
-      "description": "Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first. paste puts text, an image or files on the clipboard, presses Ctrl+V in the clicked field, then restores what the clipboard held before.",
+      "description": "Use a fresh revision. Set after=auto for a PNG and next revision in this call. Check effect and wait.matched separately. Inspect before using field actions. Use fill for empty fields only. For display text and keys, click the field first. paste puts text, an image or files on the clipboard, presses Ctrl+V in the clicked field, then restores what the clipboard held before. paste_not_read means the app did not take it. In web pages type sends a line break as Shift+Enter. In other apps it is Enter, which may submit. frame_unchanged=true means the action changed nothing visible.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -234,6 +265,7 @@
               "key",
               "paste",
               "right_click",
+              "middle_click",
               "double_click",
               "toggle",
               "choose",
@@ -276,16 +308,22 @@
               "auto",
               "foreground"
             ],
-            "description": "Default auto. Prefer inspected fields. Pen may move the mouse. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically."
+            "description": "Default auto. Prefer inspected fields. Pen works only on the work screen: use it when an app ignored a background click or drag there, such as selecting spreadsheet cells. It borrows the mouse pointer for a moment. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically."
           },
           "path": {
             "type": "string",
             "description": "SVG path in captured pixels. M begins a separate drag, L connects points. Example: M 30 85 L 80 95 M 110 125 Q 130 140 150 90."
           },
+          "repeat": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "How many times to press key. Use it instead of repeated steps, for example 40 Backspace presses."
+          },
           "steps": {
             "type": "integer",
-            "minimum": -10,
-            "maximum": 10,
+            "minimum": -50,
+            "maximum": 50,
             "description": "Non-zero wheel notches. Negative scrolls down."
           },
           "field": {
@@ -297,7 +335,7 @@
           },
           "key": {
             "type": "string",
-            "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12, or one of these with Ctrl, Alt or Shift such as Ctrl+V. Click the field first. Explicit foreground also accepts Win combinations."
+            "description": "Enter, Tab, Backspace, Delete, Insert, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down, F1–F12, a letter, digit or unshifted symbol such as / or =, optionally with Ctrl, Alt or Shift, such as Ctrl+V. Click the field first. Win combinations need via=foreground."
           },
           "image": {
             "type": "string",
@@ -305,7 +343,9 @@
           },
           "files": {
             "type": "array",
-            "items": {"type": "string"},
+            "items": {
+              "type": "string"
+            },
             "minItems": 1,
             "maxItems": 32,
             "description": "paste: absolute paths of files to paste as attachments, as if copied in Explorer."
@@ -319,6 +359,7 @@
               "window_appeared",
               "window_closed",
               "element_appeared",
+              "element_disappeared",
               "element_enabled"
             ],
             "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
@@ -364,6 +405,24 @@
                 "text"
               ]
             }
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+          },
+          "units": {
+            "type": "string",
+            "enum": [
+              "pixels",
+              "normalized"
+            ],
+            "description": "Default pixels of the image. normalized: x, y and path run from 0 to 1000 across the whole window or display."
+          },
+          "verify_view": {
+            "type": "boolean",
+            "description": "First compare the area around each point with the image of this revision. view_changed means the content moved or changed and nothing was sent. For pages that may scroll by themselves."
           }
         },
         "required": [
@@ -415,6 +474,7 @@
                     "key",
                     "paste",
                     "right_click",
+                    "middle_click",
                     "double_click",
                     "toggle",
                     "choose",
@@ -442,16 +502,22 @@
                     "auto",
                     "foreground"
                   ],
-                  "description": "Default auto. Prefer inspected fields. Pen may move the mouse. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically."
+                  "description": "Default auto. Prefer inspected fields. Pen works only on the work screen: use it when an app ignored a background click or drag there, such as selecting spreadsheet cells. It borrows the mouse pointer for a moment. Foreground uses real input only on an already focused in-place window, including key chords like Ctrl+Shift+Z. Never escalate automatically."
                 },
                 "path": {
                   "type": "string",
                   "description": "SVG path in captured pixels. M begins a separate drag, L connects points. Example: M 30 85 L 80 95 M 110 125 Q 130 140 150 90."
                 },
+                "repeat": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500,
+                  "description": "How many times to press key. Use it instead of repeated steps, for example 40 Backspace presses."
+                },
                 "steps": {
                   "type": "integer",
-                  "minimum": -10,
-                  "maximum": 10,
+                  "minimum": -50,
+                  "maximum": 50,
                   "description": "Non-zero wheel notches. Negative scrolls down."
                 },
                 "field": {
@@ -463,7 +529,7 @@
                 },
                 "key": {
                   "type": "string",
-                  "description": "Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12, or one of these with Ctrl, Alt or Shift such as Ctrl+V. Click the field first. Explicit foreground also accepts Win combinations."
+                  "description": "Enter, Tab, Backspace, Delete, Insert, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down, F1–F12, a letter, digit or unshifted symbol such as / or =, optionally with Ctrl, Alt or Shift, such as Ctrl+V. Click the field first. Win combinations need via=foreground."
                 },
                 "image": {
                   "type": "string",
@@ -471,7 +537,9 @@
                 },
                 "files": {
                   "type": "array",
-                  "items": {"type": "string"},
+                  "items": {
+                    "type": "string"
+                  },
                   "minItems": 1,
                   "maxItems": 32,
                   "description": "paste: absolute paths of files to paste as attachments, as if copied in Explorer."
@@ -522,6 +590,7 @@
               "window_appeared",
               "window_closed",
               "element_appeared",
+              "element_disappeared",
               "element_enabled"
             ],
             "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
@@ -547,6 +616,24 @@
           "notify_on_complete": {
             "type": "boolean",
             "description": "Request a completion notice for a background task. Delivery depends on the client. Check task to retrieve the result."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+          },
+          "units": {
+            "type": "string",
+            "enum": [
+              "pixels",
+              "normalized"
+            ],
+            "description": "Default pixels of the image. normalized: x, y and path run from 0 to 1000 across the whole window or display."
+          },
+          "verify_view": {
+            "type": "boolean",
+            "description": "First compare the area around each point with the image of this revision. view_changed means the content moved or changed and nothing was sent. For pages that may scroll by themselves."
           }
         },
         "required": [
@@ -582,6 +669,12 @@
           },
           "image": {
             "type": "boolean"
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
           }
         },
         "required": [

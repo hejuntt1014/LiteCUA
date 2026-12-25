@@ -24,7 +24,7 @@ A Linux and macOS preview lives in [`unix/`](unix/README.md) and is currently us
 
 - **Keep your session.** Move a signed-in browser and an open spreadsheet to the work screen to reconcile orders. You can also leave selected windows in place.
 - **Take back one window.** If a site needs your sign-in or approval, ask the agent to return just that window. The others can stay on the work screen.
-- **Stay in control.** Drag, resize or minimize the preview. Press **Esc** or click **Stop** to end control, restore the windows and release the virtual monitor.
+- **Stay in control.** Drag, resize or minimize the preview. Press **Esc** twice or click **Stop** to end control, restore the windows and release the virtual monitor.
 
 ![Hermes Lite with its conversation sidebar open and the finished sunset scene in the floating work-screen preview](assets/live-preview.png)
 

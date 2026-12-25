@@ -2,7 +2,35 @@ use super::*;
 use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
 use windows_sys::Win32::UI::{Controls::*, Input::Pointer::*};
 pub type Pt = (i32, i32);
-pub fn path(s: &str) -> R<Vec<Vec<Pt>>> {
+/// Where a point of the agent's image lies in the target's own pixels.
+#[derive(Clone, Copy)]
+pub struct Scale {
+    pub space: (i32, i32),
+    pub target: (i32, i32),
+    // 0..1000 on both axes, with 1000 on the last pixel.
+    pub normalized: bool,
+}
+impl Scale {
+    fn at(&self, p: (f64, f64)) -> (f64, f64) {
+        let axis = |v: f64, space: i32, target: i32| {
+            if self.normalized {
+                let out = v * target as f64 / 1000.;
+                if v <= 1000. { out.min(target as f64 - 1.) } else { out.max(target as f64) }
+            } else if space == target {
+                v
+            } else {
+                // The middle of a shrunk pixel is the middle of what it covers.
+                (v + 0.5) * target as f64 / space as f64 - 0.5
+            }
+        };
+        (
+            axis(p.0, self.space.0, self.target.0),
+            axis(p.1, self.space.1, self.target.1),
+        )
+    }
+}
+pub fn path(s: &str, scale: Option<Scale>) -> R<Vec<Vec<Pt>>> {
+    let place = |x: f64, y: f64| scale.map_or((x, y), |s| s.at((x, y)));
     let mut paths = Vec::new();
     let mut total = 0;
     let mut out = vec![];
@@ -12,6 +40,7 @@ pub fn path(s: &str) -> R<Vec<Vec<Pt>>> {
     for seg in SimplifyingPathParser::from(s) {
         let (a, b, c) = match seg.map_err(|_| err("invalid_path"))? {
             MoveTo { x, y } => {
+                let (x, y) = place(x, y);
                 // Moveto lifts the pointer. An empty subpath has no input effect.
                 if out.len() > 1 {
                     total += out.len();
@@ -24,13 +53,19 @@ pub fn path(s: &str) -> R<Vec<Vec<Pt>>> {
                 out.push((x.round() as i32, y.round() as i32));
                 continue;
             }
-            LineTo { x, y } => (p, (x, y), (x, y)),
+            LineTo { x, y } => {
+                let to = place(x, y);
+                (p, to, to)
+            }
             ClosePath => (p, start, start),
-            Quadratic { x1, y1, x, y } => (
-                ((p.0 + 2. * x1) / 3., (p.1 + 2. * y1) / 3.),
-                ((x + 2. * x1) / 3., (y + 2. * y1) / 3.),
-                (x, y),
-            ),
+            Quadratic { x1, y1, x, y } => {
+                let ((x1, y1), (x, y)) = (place(x1, y1), place(x, y));
+                (
+                    ((p.0 + 2. * x1) / 3., (p.1 + 2. * y1) / 3.),
+                    ((x + 2. * x1) / 3., (y + 2. * y1) / 3.),
+                    (x, y),
+                )
+            }
             CurveTo {
                 x1,
                 y1,
@@ -38,7 +73,7 @@ pub fn path(s: &str) -> R<Vec<Vec<Pt>>> {
                 y2,
                 x,
                 y,
-            } => ((x1, y1), (x2, y2), (x, y)),
+            } => (place(x1, y1), place(x2, y2), place(x, y)),
         };
         let n = ((dist(p, a) + dist(a, b) + dist(b, c)) / 4.).ceil() as usize;
         if n > 8192 || total + out.len() + n > 8192 {
@@ -66,12 +101,12 @@ pub fn path(s: &str) -> R<Vec<Vec<Pt>>> {
     }
     Ok(paths)
 }
-pub fn points(q: &V, b: Rect) -> R<Vec<Vec<Pt>>> {
+pub fn points(q: &V, b: Rect, scale: Option<Scale>) -> R<Vec<Vec<Pt>>> {
     let mut pts = if q["action"] == "drag" {
         if !q["path"].is_string() {
             return fail("invalid_step_type", "Expected an SVG string for path.");
         }
-        path(text(q, "path"))?
+        path(text(q, "path"), scale)?
     } else {
         let coord = |k: &str| {
             q[k].as_i64()
@@ -79,7 +114,12 @@ pub fn points(q: &V, b: Rect) -> R<Vec<Vec<Pt>>> {
                 .and_then(|i| i32::try_from(i).ok())
                 .ok_or_else(|| err("invalid_argument"))
         };
-        vec![vec![(coord("x")?, coord("y")?)]]
+        let at = (coord("x")?, coord("y")?);
+        vec![vec![scale.map_or(at, |s| {
+            let p = s.at((at.0 as f64, at.1 as f64));
+            // A negative input must stay outside.
+            (p.0.round() as i32 + at.0.min(0), p.1.round() as i32 + at.1.min(0))
+        })]]
     };
     for p in pts.iter_mut().flatten() {
         if p.0 < 0 || p.1 < 0 || p.0 >= b.w || p.1 >= b.h {
@@ -133,12 +173,15 @@ pub fn free_hands(extra: &[u16]) -> R<()> {
     }
     Ok(())
 }
+// Marks our own key events, so our Escape is not taken for the user's stop.
+pub const OURS: usize = 0x4c43_5541;
 fn keyboard_input(vk: u16, scan: u16, flags: u32) -> INPUT {
     let mut i = INPUT {
         r#type: INPUT_KEYBOARD,
         ..Default::default()
     };
     i.Anonymous.ki = KEYBDINPUT {
+        dwExtraInfo: OURS,
         wVk: vk,
         wScan: scan,
         dwFlags: flags,
@@ -169,7 +212,7 @@ fn send_keys(keys: &[(u16, u16, u32)]) -> R<()> {
     }
 }
 fn extended(k: u16) -> bool {
-    matches!(k, 33..=40 | 45 | 46)
+    matches!(k, 33..=40 | 45 | 46 | 91 | 92)
 }
 // A posted WM_KEYDOWN does not update the receiver's keyboard state, so the
 // app reads its shortcut modifiers as released. Sharing input state with the
@@ -178,6 +221,7 @@ fn extended(k: u16) -> bool {
 struct SharedKeys {
     me: u32,
     thread: u32,
+    wanted: Vec<usize>,
     mods: Vec<usize>,
 }
 impl SharedKeys {
@@ -188,20 +232,34 @@ impl SharedKeys {
             if thread == 0 || AttachThreadInput(me, thread, 1) == 0 {
                 return Err(err("input_rejected"));
             }
+            let wanted = mods
+                .iter()
+                .flat_map(|&m| [m as usize, match m { 16 => 160, 17 => 162, _ => 164 }])
+                .collect();
+            let mut keys = Self { me, thread, wanted, mods: vec![] };
+            keys.keep();
+            Ok(keys)
+        }
+    }
+    // When the person presses a shortcut key anywhere, Windows notes that this shared state is
+    // stale and corrects it at the next key query, which would release our modifiers just as the
+    // receiver asks about them. Ask first, so the correction is spent, and mark them after it.
+    fn keep(&mut self) {
+        unsafe {
+            GetKeyState(17);
             let mut state = [0u8; 256];
             GetKeyboardState(state.as_mut_ptr());
-            let mut held = vec![];
-            for &m in mods {
-                let side = match m { 16 => 160, 17 => 162, _ => 164 };
-                for k in [m as usize, side] {
-                    if state[k] & 0x80 == 0 {
-                        state[k] |= 0x80;
-                        held.push(k);
-                    }
+            let lost: Vec<_> = self.wanted.iter().copied().filter(|&k| state[k] & 0x80 == 0).collect();
+            if lost.is_empty() {
+                return;
+            }
+            for k in lost {
+                state[k] |= 0x80;
+                if !self.mods.contains(&k) {
+                    self.mods.push(k);
                 }
             }
             SetKeyboardState(state.as_ptr());
-            Ok(Self { me, thread, mods: held })
         }
     }
 }
@@ -231,7 +289,28 @@ fn drained(child: H) {
         sleep(30);
     }
 }
-fn message_chord(child: H, h: H, mods: &[u16], key: u16, stamp: &binding::Tag) -> R<()> {
+// Wait until the receiver has read the posted keys, with the modifiers still held. A busy thread
+// answers sent messages from inside its own calls, so an answer alone proves nothing. Windows
+// asks for a repaint only once no posted message is left, so a repainted pixel does.
+// A window that never repaints gives up after a while and the chord goes on.
+fn caught(child: H, shared: &mut SharedKeys) {
+    let started = Instant::now();
+    let pixel = RECT { left: 0, top: 0, right: 1, bottom: 1 };
+    for _ in 0..2 {
+        unsafe {
+            InvalidateRect(child as HWND, &pixel, 0);
+            while GetUpdateRect(child as HWND, null_mut(), 0) != 0 && started.elapsed() < Duration::from_secs(4) {
+                shared.keep();
+                // The receiver may be reading our clipboard content, which this thread serves.
+                let mut msg: MSG = std::mem::zeroed();
+                PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+                MsgWaitForMultipleObjects(0, null(), 0, 5, QS_SENDMESSAGE);
+            }
+        }
+    }
+}
+// Returns whether the receiver went away while handling the keys.
+fn message_chord(child: H, h: H, mods: &[u16], key: u16, stamp: &binding::Tag, attempted: &mut bool) -> R<bool> {
     // A shortcut the person is physically holding would mix into ours.
     if [16, 17, 18, 91, 92].iter().any(|&k| unsafe { GetAsyncKeyState(k) } < 0) {
         return fail("input_busy", "A shortcut key is held. No input was sent.");
@@ -245,7 +324,8 @@ fn message_chord(child: H, h: H, mods: &[u16], key: u16, stamp: &binding::Tag) -
             | if alt { 1 << 29 } else { 0 };
         if release { base | 0xc0000000 } else { base }
     };
-    let _shared = SharedKeys::hold(child, mods)?;
+    let mut shared = SharedKeys::hold(child, mods)?;
+    *attempted = true;
     for &m in mods {
         post(child, down, m as _, lp(m, false))?;
     }
@@ -253,58 +333,137 @@ fn message_chord(child: H, h: H, mods: &[u16], key: u16, stamp: &binding::Tag) -
     // The receiver reads the shared state when it handles the key, not when we post it.
     // A receiver still busy with an earlier click handles the key late; released modifiers
     // would then turn Ctrl+V into a typed "v". Keep them held until it is back in its loop.
+    caught(child, &mut shared);
     drained(child);
     sleep(150);
-    let live = stamp.live() && root(child) == h;
-    post(child, up, key as _, lp(key, true))?;
-    for &m in mods.iter().rev() {
-        post(child, up, m as _, lp(m, true))?;
+    // The shortcut may have closed or replaced the receiver, which is its success.
+    if !stamp.live() || root(child) != h {
+        return Ok(true);
+    }
+    for (i, &k) in [key].iter().chain(mods.iter().rev()).enumerate() {
+        if let Err(e) = post(child, up, k as _, lp(k, true)) {
+            if i > 0 || !stamp.live() {
+                return Ok(true);
+            }
+            return Err(e);
+        }
     }
     drained(child);
     sleep(100);
-    if !live {
-        return Err(err("target_changed"));
-    }
-    Ok(())
+    Ok(!stamp.live())
 }
-fn key_child(h: H, clicked: H) -> R<H> {
-    if !binding::enabled(h) {
-        return Err(err("target_unavailable"));
+// The child that takes posted keys when Windows reports no focused control.
+// Chromium keeps focus on its top-level window, which drops posted keys.
+fn key_surface(h: H) -> H {
+    unsafe extern "system" fn look(w: HWND, l: LPARAM) -> i32 {
+        let best = &mut *(l as *mut (H, i64));
+        let b = client(w as H);
+        let size = b.w as i64 * b.h as i64;
+        if class(w as H) == "Chrome_RenderWidgetHostHWND"
+            && unsafe { IsWindowVisible(w) } != 0
+            && size > best.1
+        {
+            *best = (w as H, size);
+        }
+        1
     }
+    let mut best = (0, 0);
+    unsafe { EnumChildWindows(h as HWND, Some(look), &mut best as *mut _ as _) };
+    if best.0 != 0 { best.0 } else { content(h) }
+}
+fn key_child(h: H, clicked: H, posted: bool) -> R<H> {
+    binding::available(h)?;
     let mut focused = binding::gui(h)?.hwndFocus as H;
     // A fresh click inside this window still names the recipient.
     if clicked != 0 && binding::sibling_focus(h, focused) {
         focused = 0;
     }
-    if focused != 0 && (root(focused) != h || pid(focused) != pid(h) || !binding::enabled(focused))
+    // WinUI keeps focus on a hidden input window of its own.
+    if focused != 0
+        && (!belongs(h, focused) || unsafe { IsWindowEnabled(focused as HWND) } == 0)
     {
         return Err(err("focus_elsewhere"));
     }
     if clicked != 0 {
-        if root(clicked) != h || pid(clicked) != pid(h) || !binding::enabled(clicked) {
+        if !belongs(h, clicked) || !binding::enabled(clicked) {
             return Err(err("target_changed"));
         }
         if focused != 0 && focused != h && focused != clicked && !is_edit(clicked) {
+            // A composition surface hands focus to its own input site.
+            if pointer_surface(clicked) {
+                return Ok(focused);
+            }
             return Err(err("focus_elsewhere"));
         }
         return Ok(clicked);
     }
-    Ok(if focused == 0 { h } else { focused })
+    Ok(if focused != 0 && focused != h {
+        focused
+    } else if posted {
+        key_surface(h)
+    } else {
+        h
+    })
+}
+// A menu or popup that the target itself opened holds the keyboard. Escape
+// goes to it, since nothing else can close it from the background.
+fn open_popup(h: H, q: &V) -> Option<H> {
+    if q["action"] != "key"
+        || q["via"] == "foreground"
+        || !matches!(text(q, "key").to_ascii_lowercase().as_str(), "esc" | "escape")
+    {
+        return None;
+    }
+    let f = binding::gui(h).ok()?.hwndFocus as H;
+    let top = root(f);
+    (f != 0
+        && top != h
+        && pid(top) == pid(h)
+        && unsafe {
+            GetAncestor(top as HWND, GA_ROOTOWNER) as H == h
+                && GetWindowLongW(top as HWND, GWL_STYLE) as u32 & (WS_POPUP | WS_CAPTION) == WS_POPUP
+        })
+    .then_some(f)
 }
 pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() -> R<()>) -> R {
     let physical = q["via"] == "foreground";
-    let child = key_child(h, if physical { 0 } else { clicked })?;
+    if let Some(menu) = open_popup(h, q) {
+        guard()?;
+        *attempted = true;
+        for (m, l) in [(WM_KEYDOWN, 0x10001), (WM_KEYUP, 0xc0010001u32 as i32 as isize)] {
+            let _ = post(menu, m, 27, l);
+        }
+        sleep(150);
+        return Ok(json!({"ok":true,"route":"window_message","effect":"unverified","recipient":menu}));
+    }
+    let child = key_child(h, if physical { 0 } else { clicked }, !physical)?;
+    if !physical && class(child) == "Windows.UI.Core.CoreWindow" {
+        return Err(err("surface_unsupported"));
+    }
+    if !physical
+        && class(child) == "ConsoleWindowClass"
+        && (q["action"] == "paste" || text(q, "key").len() > 1 && keys(text(q, "key"))?.len() > 1)
+    {
+        return Err(err("console_keys"));
+    }
     let stamp = binding::Tag::bind(child)?;
     let verify = || -> R<()> {
         guard()?;
         if physical && fg() != h {
             return Err(err("not_foreground"));
         }
-        if !stamp.live() || key_child(h, if physical { 0 } else { clicked })? != child {
+        if !stamp.live() || key_child(h, if physical { 0 } else { clicked }, !physical)? != child {
             return Err(err("target_changed"));
         }
         Ok(())
     };
+    // Enter, Escape, F5 or Ctrl+W may close or replace the window that took them.
+    // The keys were delivered, so that is an outcome and not a failure.
+    let left = |r: R<()>| match r {
+        Err(e) if e["code"] == "target_changed" => Ok(true),
+        r => r.map(|_| false),
+    };
+    let mut gone = false;
     let mut restored = None;
     if q["action"] == "type" {
         let s = text(q, "text");
@@ -314,8 +473,28 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
         if !physical && clicked == 0 && q["via"] != "message" {
             return Err(err("unknown_field"));
         }
+        // A page drops a lone return character. Shift+Enter breaks the line there
+        // without sending the message in a chat box, but each one takes a moment.
+        let page = !physical && class(child) == "Chrome_RenderWidgetHostHWND";
+        if page && s.lines().count() > 20 {
+            return Err(err("too_many_lines"));
+        }
+        let mut after_return = false;
         for ch in s.chars() {
+            // An Enter keystroke arrives as a carriage return. Editors ignore a bare line feed.
+            let newline = matches!(ch, '\r' | '\n');
+            if ch == '\n' && after_return {
+                after_return = false;
+                continue;
+            }
+            after_return = ch == '\r';
+            let ch = if newline { '\r' } else { ch };
             verify()?;
+            if newline && page {
+                drained(child);
+                message_chord(child, h, &[16], 13, &stamp, attempted)?;
+                continue;
+            }
             if physical {
                 free_hands(&[])?
             }
@@ -336,51 +515,81 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
         } else {
             None
         };
-        let mut sending = || lent.as_mut().map(clipboard::Borrow::sent);
-        if !physical && keys.len() > 1 {
-            let (key, mods) = keys.split_last().unwrap();
-            if mods.iter().any(|m| !matches!(m, 16 | 17 | 18)) || matches!(key, 16 | 17 | 18) {
-                return Err(err("foreground_required"));
+        // Holding a key down: every press checks the target, so a stop or a change ends it.
+        let times = num(q, "repeat").max(1);
+        for n in 0..times {
+            if gone {
+                break;
             }
-            verify()?;
-            *attempted = true;
-            sending();
-            message_chord(child, h, mods, *key, &stamp)?;
-            guard()?;
-        } else if physical {
-            verify()?;
-            let chord: Vec<_> = keys
-                .iter()
-                .map(|&k| {
-                    (
-                        k,
-                        0,
-                        if extended(k) {
-                            KEYEVENTF_EXTENDEDKEY
-                        } else {
-                            0
-                        },
-                    )
-                })
-                .collect();
-            free_hands(&keys)?;
-            *attempted = true;
-            sending();
-            send_keys(&chord)?;
-        } else {
-            verify()?;
-            let k = keys[0];
-            let lp = 1
-                | ((unsafe { MapVirtualKeyW(k as _, 0) } as isize) << 16)
-                | if extended(k) { 1 << 24 } else { 0 };
-            post(child, WM_KEYDOWN, k as _, lp)?;
-            *attempted = true;
-            sleep(35);
-            if !stamp.live() || root(child) != h {
-                return Err(err("target_changed"));
+            if n > 0 {
+                sleep(12);
             }
-            post(child, WM_KEYUP, k as _, lp | 0xc0000000)?;
-            guard()?;
+            if !physical && keys.len() > 1 {
+                let (key, mods) = keys.split_last().unwrap();
+                if mods.iter().any(|m| !matches!(m, 16 | 17 | 18)) || matches!(key, 16 | 17 | 18) {
+                    return Err(err("foreground_required"));
+                }
+                verify()?;
+                if let Some(l) = lent.as_mut() {
+                    l.sent()
+                }
+                match message_chord(child, h, mods, *key, &stamp, attempted) {
+                    Ok(v) => gone = v,
+                    Err(e) => {
+                        if !*attempted && let Some(l) = lent.as_mut() {
+                            l.unsent()
+                        }
+                        return Err(e);
+                    }
+                }
+                if !gone {
+                    gone = left(guard())?;
+                }
+            } else if physical {
+                verify()?;
+                let chord: Vec<_> = keys
+                    .iter()
+                    .map(|&k| {
+                        (
+                            k,
+                            0,
+                            if extended(k) {
+                                KEYEVENTF_EXTENDEDKEY
+                            } else {
+                                0
+                            },
+                        )
+                    })
+                    .collect();
+                free_hands(&keys)?;
+                *attempted = true;
+                if let Some(l) = lent.as_mut() {
+                    l.sent()
+                }
+                send_keys(&chord)?;
+            } else {
+                verify()?;
+                let k = keys[0];
+                let lp = 1
+                    | ((unsafe { MapVirtualKeyW(k as _, 0) } as isize) << 16)
+                    | if extended(k) { 1 << 24 } else { 0 };
+                post(child, WM_KEYDOWN, k as _, lp)?;
+                *attempted = true;
+                sleep(if times > 1 { 12 } else { 35 });
+                gone = !stamp.live() || root(child) != h;
+                if !gone && let Err(e) = post(child, WM_KEYUP, k as _, lp | 0xc0000000) {
+                    if stamp.live() {
+                        return Err(e);
+                    }
+                    gone = true;
+                }
+                if !gone {
+                    gone = left(guard())?;
+                }
+            }
+        }
+        if times > 1 && !physical && !gone {
+            drained(child);
         }
         if let Some(lent) = lent {
             restored = Some(lent.finish()?);
@@ -394,12 +603,29 @@ pub fn keyboard(h: H, q: &V, clicked: H, attempted: &mut bool, guard: impl Fn() 
         // false: the person copied something new while we pasted, or the target never read ours.
         reply["clipboard_restored"] = json!(back.restored);
         if !back.read {
-            // The target did not take the paste in time; our content stays on the clipboard.
-            reply["clipboard_read"] = json!(false);
-            reply["effect"] = json!("not_seen");
+            let mut e = err("paste_not_read");
+            e["route"] = reply["route"].clone();
+            e["clipboard_read"] = json!(false);
+            e["clipboard_restored"] = json!(back.restored);
+            if !back.restored {
+                e["message"] = json!("The application did not read the clipboard in time. Check its content before retrying. The user's clipboard returns once the application recovers, unless they copied something new.");
+            }
+            return Err(e);
         }
     }
+    if gone {
+        reply["recipient_closed"] = json!(true);
+    }
     Ok(reply)
+}
+// The key that types this character without Shift on the current layout.
+fn symbol(c: u8) -> R<u16> {
+    let c = if c == b'+' { b'=' } else { c };
+    let k = unsafe { VkKeyScanW(c as u16) };
+    if k == -1 || k >> 8 != 0 {
+        return Err(err("invalid_key"));
+    }
+    Ok(k as u16)
 }
 pub fn keys(s: &str) -> R<Vec<u16>> {
     let mut v = vec![];
@@ -422,7 +648,10 @@ pub fn keys(s: &str) -> R<Vec<u16>> {
             "up" | "arrowup" => 38,
             "right" | "arrowright" => 39,
             "down" | "arrowdown" => 40,
-            "delete" => 46,
+            "delete" | "del" => 46,
+            "insert" | "ins" => 45,
+            "win" | "windows" | "meta" | "super" => 91,
+            "plus" => return symbol(b'+').map(|k| v.into_iter().chain([k]).collect()),
             s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
                 s.as_bytes()[0].to_ascii_uppercase() as u16
             }
@@ -434,9 +663,12 @@ pub fn keys(s: &str) -> R<Vec<u16>> {
                     .ok_or_else(|| err("invalid_key"))?
                     + 111
             }
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_punctuation() => symbol(s.as_bytes()[0])?,
             _ => return Err(err("invalid_key")),
         };
-        if (i + 1 < parts.len()) != matches!(key, 16..=18) || v.contains(&key) {
+        let modifier = matches!(key, 16..=18 | 91);
+        // Win alone opens Start. Other modifiers mean nothing on their own.
+        if (i + 1 < parts.len()) != modifier && !(key == 91 && parts.len() == 1) || v.contains(&key) {
             return Err(err("invalid_key"));
         }
         v.push(key)
@@ -532,6 +764,22 @@ impl Borrow {
 fn screens_contain(x: i32, y: i32) -> bool {
     display::screens().iter().any(|s| s.b.contains(x, y))
 }
+// Composition surfaces read pointer input and ignore posted mouse messages:
+// WinUI 3 islands and the UWP content window.
+pub fn web_view(h: H) -> bool {
+    let w = key_surface(h);
+    w != h && class(w) == "Chrome_RenderWidgetHostHWND"
+}
+// A child that is a whole page or canvas rather than one control in a form.
+pub fn whole_surface(h: H) -> bool {
+    pointer_surface(h) || root(h) == h || class(h) == "Chrome_RenderWidgetHostHWND"
+}
+pub fn pointer_surface(h: H) -> bool {
+    matches!(
+        class(h).as_str(),
+        "Microsoft.UI.Content.DesktopChildSiteBridge" | "Windows.UI.Core.CoreWindow"
+    )
+}
 pub fn gesture(
     h: H,
     pts: &[Pt],
@@ -546,12 +794,10 @@ pub fn gesture(
         let op = text(q, "action");
         let p = pts[0];
         let dest = hit(p);
-        if root(dest) != h || pid(dest) != pid(h) {
+        if !belongs(h, dest) {
             return Err(err("occluded"));
         }
-        if !binding::enabled(dest) {
-            return Err(err("target_unavailable"));
-        }
+        binding::available(dest)?;
         check()?;
         for &point in &pts[1..] {
             if hit(point) != dest {
@@ -602,7 +848,7 @@ pub fn gesture(
         let contact = work
             && matches!(op, "click" | "drag")
             && matches!(text(q, "via"), "" | "auto")
-            && (class(dest) == "Microsoft.UI.Content.DesktopChildSiteBridge" || panel);
+            && (pointer_surface(dest) || panel);
         if panel
             && (!work
                 || op != "drag"

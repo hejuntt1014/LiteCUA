@@ -52,7 +52,7 @@ pub unsafe fn paint(dest: HDC, window: HWND, r: Rect, hotkey: bool) {
     };
     let s = r.h as f32 / 32.;
     let unit = |v: f32| (v * s).round() as i32;
-    let divider = r.w - unit(if hotkey { 77. } else { 50. });
+    let divider = r.w - unit(if hotkey { 89. } else { 50. });
     let key = divider + unit(6.);
     // Preserve glyph antialiasing on a premultiplied-alpha surface.
     let label = |text: &str, l: i32, right: i32, size: f32, bold: bool| {
@@ -94,11 +94,11 @@ pub unsafe fn paint(dest: HDC, window: HWND, r: Rect, hotkey: bool) {
     };
     label(msg, unit(23.), divider - unit(3.), 12., false);
     if hotkey {
-        label("Esc", key, key + unit(27.), 10.7, false);
+        label("Esc ×2", key, key + unit(39.), 10.2, false);
     }
     label(
         if cn { "停止" } else { "Stop" },
-        if hotkey { key + unit(30.) } else { key - 3 },
+        if hotkey { key + unit(42.) } else { key - 3 },
         r.w - unit(10.),
         12.,
         false,
@@ -124,7 +124,7 @@ pub unsafe fn paint(dest: HDC, window: HWND, r: Rect, hotkey: bool) {
             let dot = (3.2 * s + 0.5 - radius).clamp(0., 1.);
             c = mix(c, state, dot);
             if hotkey {
-                let k = edge(x - key as f32, y - 7.25 * s, 27. * s, 17.5 * s, 4. * s);
+                let k = edge(x - key as f32, y - 7.25 * s, 39. * s, 17.5 * s, 4. * s);
                 c = mix(
                     c,
                     ink,
@@ -133,7 +133,7 @@ pub unsafe fn paint(dest: HDC, window: HWND, r: Rect, hotkey: bool) {
             }
             let pixel = &mut pixels[(j * r.w + i) as usize];
             let mask = (*pixel & 255) as f32 / 255.;
-            let fg = if i > key + unit(if hotkey { 28. } else { 0. }) {
+            let fg = if i > key + unit(if hotkey { 40. } else { 0. }) {
                 if hover { stop } else { mix(stop, ink, 0.16) }
             } else {
                 ink

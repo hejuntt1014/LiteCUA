@@ -69,11 +69,17 @@ impl Snapshot {
         }
         Ok(b)
     }
-    fn image(&self, h: H, mut reply: V) -> R {
+    fn image(&self, h: H, q: &V, mut reply: V) -> R {
         let b = self.bounds(h)?;
-        let pixels = probe::pixels(h, b)?;
+        let view = engine::view_size(q, b)?;
+        let mut pixels = probe::pixels(h, b)?;
         if self.bounds(h)? != b {
             return Err(err("target_changed"));
+        }
+        if view != (b.w, b.h) {
+            pixels = pixels.shrink(view.0, view.1);
+            reply["source_width"] = json!(b.w);
+            reply["source_height"] = json!(b.h);
         }
         reply["preview_only"] = json!(true);
         reply["window"] = json!(h);
@@ -211,6 +217,13 @@ pub fn side(q: &V, images: bool) -> R {
     let mut slot = ACTIVE.lock().unwrap();
     let run = slot.as_mut().ok_or_else(|| err("no_active_task"))?;
     if ipc::label(q) != run.owner {
+        if cmd == "windows" {
+            drop(slot);
+            return Ok(list(q));
+        }
+        if matches!(cmd, "status" | "displays") {
+            return Ok(engine::outsider(run.view.status.clone()));
+        }
         return Err(err("workspace_busy"));
     }
     if cmd != "task" && run.result.is_some() {
@@ -310,7 +323,7 @@ pub fn side(q: &V, images: bool) -> R {
         _ => {}
     }
     if wants_image && answer.get("png").is_none() {
-        return match view.image(h, answer.clone()) {
+        return match view.image(h, q, answer.clone()) {
             Ok(v) => Ok(v),
             Err(e) if cmd == "task" => {
                 answer["frame_unavailable"] = e["code"].clone();

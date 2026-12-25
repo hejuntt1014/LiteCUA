@@ -31,6 +31,39 @@ pub struct Seen {
     pub positions: Vec<Rect>,
     pub dpi: u32,
     pub logical: Rect,
+    // The size of the image the agent points at, which may be a smaller copy.
+    pub view: (i32, i32),
+}
+impl Seen {
+    // A filtered list may hide a control that covers the same point.
+    fn all_fields(&self) -> &V {
+        if self.fields[0].get("_filter").is_some() { &V::Null } else { &self.fields }
+    }
+}
+/// The image size for a request, keeping proportions. Never larger than the target.
+pub fn view_size(q: &V, b: Rect) -> R<(i32, i32)> {
+    if q.get("max_side").is_none() {
+        return Ok((b.w, b.h));
+    }
+    let side = num(q, "max_side");
+    if !(200..=8192).contains(&side) {
+        return fail("invalid_argument", "max_side must be from 200 to 8192.");
+    }
+    let long = b.w.max(b.h) as i64;
+    if side >= long {
+        return Ok((b.w, b.h));
+    }
+    let fit = |v: i32| ((v as i64 * side + long / 2) / long).max(1) as i32;
+    Ok((fit(b.w), fit(b.h)))
+}
+// Convert a rectangle in target pixels to the pixels of the agent's image.
+fn to_view(r: &mut V, b: Rect, view: (i32, i32)) {
+    for (at, size, from, to) in [("x", "width", b.w, view.0), ("y", "height", b.h, view.1)] {
+        let edge = |v: i64| (v as f64 * to as f64 / from as f64).round() as i64;
+        let (a, z) = (num(r, at), num(r, at) + num(r, size));
+        r[at] = json!(edge(a));
+        r[size] = json!(if z > a { (edge(z) - edge(a)).max(1) } else { 0 });
+    }
 }
 struct PopupWait {
     parent: H,
@@ -61,11 +94,35 @@ pub struct Session {
     pub shared: bool,
     explicit_pad: bool,
     pub targets: HashMap<H, Target>,
+    scene: Option<Scene>,
+    // The last image given to the agent, to tell it when an action changed nothing.
+    frame: Option<(String, Image)>,
+    // Focus to return once the list or dialog an action opened is gone.
+    owed: Option<focus::Debt>,
+    // Windows whose web content has been given time to appear.
+    awake: std::collections::HashSet<H>,
     pub seen: HashMap<H, Seen>,
     pub clicked: HashMap<H, binding::Seat>,
     pub transients: HashMap<H, binding::Tag>,
     #[cfg(feature = "hermes")]
     pub gw: gateway::State,
+}
+// What another session may know: that the desktop is in use, not what is on it.
+pub fn outsider(mut status: V) -> V {
+    status["busy"] = json!(true);
+    status["windows"] = json!([]);
+    status["message"] = json!("Another session is using LiteCUA. Input stays with it until it finishes.");
+    status
+}
+fn covered(by: H, work: bool) -> V {
+    let mut e = err("occluded");
+    if by != 0 {
+        e["covered_by"] = json!({"window":by,"pid":pid(by),"app":app(pid(content(by)))});
+    }
+    if !work {
+        e["message"] = json!("Another window covers this point on the user's screen. Use inspect and its field actions, move the window with placement=work, or call use_window with placement=here and raise=true if the user agrees.");
+    }
+    e
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -74,6 +131,12 @@ impl Drop for Session {
 }
 impl Session {
     pub fn cleanup(&mut self) -> R<()> {
+        clipboard::settle_late(true);
+        self.scene = None;
+        self.frame = None;
+        if let Some(debt) = self.owed.take() {
+            debt.pay();
+        }
         contact::reset();
         pad::end_session();
         hud::hide();
@@ -87,7 +150,13 @@ impl Session {
         self.seen.clear();
         self.clicked.clear();
         let released = if self.work.take().is_some() {
-            self.surface.close()
+            let scene = Scene::take();
+            let closed = self.surface.close();
+            for wait in [120, 250] {
+                sleep(wait);
+                scene.tidy(None, &self.targets, true);
+            }
+            closed
         } else {
             Ok(())
         };
@@ -115,7 +184,7 @@ impl Session {
         #[cfg(litedisplay)]
         let (installed, version) = (backend::installed(), None::<String>);
         let engine = "2.0.23";
-        let status = json!({"ok":true,"version":engine,"engine_version":engine,"driver_version":version,"display_backend":backend::NAME,"running":!self.session.is_empty(),"driver_installed":installed,"pointer_mode":if self.shared{"shared"}else{"independent"},"display_active":self.work.is_some(),"displays":screens,"windows":entries,"paused":self.paused,"route":if self.work.is_some(){"work"}else{"main"},"pad_assist":pad::available(),"foreground_entries":focus::count(),"foreground_returned":focus::returned(),"routing":self.routes.summary(),"capabilities":{"window_capture":true,"action_observation":true,"action_sequence":true,"background_sequence":true,"task_control":true,"live_preview":true,"inspect_image":true,"inspect_tree":true,"foreground_input":env::var_os("LITE_CONTROL_SESSION").is_none(),"control_patterns":true,"virtual_display":true,"display_actions":["observe","capture","select","click","hover","scroll","drag","right_click","double_click","type","key","paste","sequence"],"work_pointer":true,"mixed_windows":true,"touchpad_assist":true,"touchpad_gestures":true,"independent_pointer":true,"actions":INPUTS,"sequence":true,"inspect":true,"tree":true,"feedback":true}});
+        let status = json!({"ok":true,"version":engine,"engine_version":engine,"driver_version":version,"display_backend":backend::NAME,"running":!self.session.is_empty(),"driver_installed":installed,"pointer_mode":if self.shared{"shared"}else{"independent"},"display_active":self.work.is_some(),"displays":screens,"windows":entries,"paused":self.paused,"route":if self.work.is_some(){"work"}else{"main"},"pad_assist":pad::available(),"foreground_entries":focus::count(),"foreground_returned":focus::returned(),"routing":self.routes.summary(),"capabilities":{"window_capture":true,"action_observation":true,"action_sequence":true,"key_repeat":true,"background_sequence":true,"task_control":true,"live_preview":true,"inspect_image":true,"inspect_tree":true,"foreground_input":env::var_os("LITE_CONTROL_SESSION").is_none(),"control_patterns":true,"virtual_display":true,"display_actions":["observe","capture","select","click","hover","scroll","drag","right_click","double_click","type","key","paste","sequence"],"work_pointer":true,"mixed_windows":true,"touchpad_assist":true,"touchpad_gestures":true,"independent_pointer":true,"actions":INPUTS,"sequence":true,"inspect":true,"tree":true,"feedback":true}});
         #[cfg(litedisplay)]
         let status = {
             let mut value = status;
@@ -143,6 +212,11 @@ impl Session {
         if work && flag(q, "pad-assist") {
             self.explicit_pad = true
         }
+        // Windows a crashed worker left behind go home before the screen is used again.
+        if self.targets.is_empty() && self.work.is_none() {
+            recover();
+        }
+        let scene = (work && self.work.is_none()).then(Scene::take);
         if work && self.work.is_none() {
             self.work = Some(self.surface.open().map_err(|mut e| {
                 if self.targets.is_empty() && q["command"] != "_gateway" {
@@ -152,10 +226,23 @@ impl Session {
                 e
             })?);
             self.life.closed.reset();
+            if let (Some(scene), Some(screen)) = (&scene, &self.work) {
+                scene.tidy(Some(screen), &self.targets, true);
+            }
+            self.scene = scene;
         }
         chrome::session(label);
         hud::start(self.work.clone());
         Ok(self.status())
+    }
+    /// Undo window moves that attaching the work screen caused.
+    pub fn tidy(&mut self) {
+        if let (Some(scene), Some(work)) = (&self.scene, &self.work) {
+            scene.tidy(Some(work), &self.targets, false);
+            if scene.over() {
+                self.scene = None;
+            }
+        }
     }
     pub fn bind(&mut self, h: H, p: u32, to: &str, fit: bool) -> R {
         if fit && to != "virtual" {
@@ -163,7 +250,11 @@ impl Session {
         }
         self.surface.verify()?;
         if let std::collections::hash_map::Entry::Vacant(entry) = self.targets.entry(h) {
-            entry.insert(Target::new(h, p)?);
+            let mut target = Target::new(h, p)?;
+            if let Some(scene) = &self.scene {
+                scene.origin(&mut target);
+            }
+            entry.insert(target);
         }
         self.seen.clear();
         self.clicked.clear();
@@ -228,7 +319,7 @@ impl Session {
                 .ok_or_else(|| err("display_missing"))?;
             if !t.original.inside(main.b) || matches!(t.placement.showCmd, 2 | 6 | 7) {
                 t.place(main.area, false)?;
-                t.moved = false
+                t.settled()
             } else {
                 t.restore()
             }
@@ -288,8 +379,11 @@ impl Session {
             return Ok(s.b);
         }
         let t = self.targets.get(&h).ok_or_else(|| err("not_attached"))?;
-        if !t.live() || !visible(h) || unsafe { IsIconic(h as HWND) != 0 } {
+        if !t.live() || !visible(h) {
             return Err(err("target_changed"));
+        }
+        if unsafe { IsIconic(h as HWND) != 0 } {
+            return Err(err("minimized"));
         }
         let b = client(h);
         if !b.valid() {
@@ -304,7 +398,12 @@ impl Session {
                 if h == 0 {
                     self.work_target(w) && self.targets.values().any(|t| t.pid == pid(w))
                 } else {
+                    // A file picker can run in another process while it blocks its owner.
                     pid(w) == pid(h)
+                        || unsafe {
+                            GetWindow(w as HWND, GW_OWNER) as H == h
+                                && IsWindowEnabled(h as HWND) == 0
+                        }
                 }
             })
             .collect();
@@ -351,12 +450,12 @@ impl Session {
     // Web-based editors move keyboard focus asynchronously after a click, so
     // characters sent in the same burst can arrive before the editor accepts
     // them. Wait for the clicked window to stop repainting before typing.
-    fn settle_after_click(&self, h: H, seen: &Seen) -> R<()> {
+    fn settle_after_click(&self, h: H, seen: &Seen, limit: u64) -> R<()> {
         let started = Instant::now();
         let mut last: Option<Vec<u8>> = None;
         let mut calm = 0;
         sleep(120);
-        while started.elapsed() < Duration::from_millis(1500) {
+        while started.elapsed() < Duration::from_millis(limit) {
             tasks::boundary(&self.life)?;
             let now = self.surface.pixels(h, seen.b)?.data;
             if last.as_ref() == Some(&now) {
@@ -436,10 +535,14 @@ impl Session {
         previous: Option<&Image>,
     ) -> R {
         self.area(h)?;
+        if h != 0 && unsafe { IsHungAppWindow(h as HWND) } != 0 {
+            return Err(err("target_hung"));
+        }
         if self.work_target(h) && h != 0 {
             present(h)
         }
         let b = self.area(h)?;
+        let view = view_size(q, b)?;
         // The display may still be animating the newly attached taskbar and
         // window. Collect hit targets after the composited frame is available.
         let composed = if cfg!(litedisplay) && image && h == 0 {
@@ -449,10 +552,18 @@ impl Session {
         };
         let stack = self.stack(h);
         let rev = id();
-        let mut v = json!({"ok":true,"width":b.w,"height":b.h,"revision":rev,"scope":if h==0{"virtual"}else{"window"}});
+        let mut v = json!({"ok":true,"width":view.0,"height":view.1,"revision":rev,"scope":if h==0{"virtual"}else{"window"}});
+        if view != (b.w, b.h) {
+            v["source_width"] = json!(b.w);
+            v["source_height"] = json!(b.h);
+        }
         if h == 0 {
             v["windows"] = json!(self.rows(&stack, b));
-            v["coordinate_space"] = json!("display_physical_px");
+            v["coordinate_space"] = json!(if view == (b.w, b.h) {
+                "display_physical_px"
+            } else {
+                "image_px"
+            });
             v["display_backend"] = json!(backend::NAME);
             if let Some(seat) = self.clicked.get(&0).filter(|s| {
                 s.valid()
@@ -477,11 +588,29 @@ impl Session {
         } else {
             v["target"] = info(h, false, self.targets[&h].moved)
         }
+        let mut filter = V::Null;
         if inspect {
-            let controls = probe::query(h, "inspect", q, &V::Null, probe::PATIENT)?;
+            let mut controls = probe::query(h, "inspect", q, &V::Null, probe::PATIENT)?;
+            // Chromium builds its accessibility tree on the first request, so the
+            // first answer has the browser frame but not the page.
+            if self.awake.insert(h) && input::web_view(h) {
+                let empty = |c: &V| c["page"] != true;
+                let started = Instant::now();
+                while empty(&controls) && started.elapsed() < Duration::from_millis(2500) {
+                    self.life.guard()?;
+                    sleep(250);
+                    controls = probe::query(h, "inspect", q, &V::Null, probe::PATIENT)?;
+                }
+            }
             v["fields"] = controls["fields"].clone();
             if flag(q, "tree") {
                 v["tree"] = controls["tree"].clone()
+            }
+            if !text(q, "role").is_empty() || !text(q, "name_contains").is_empty() {
+                filter = json!({"role":q["role"],"name_contains":q["name_contains"]});
+                v["truncated"] = controls["tree"]["truncated"].clone();
+                // More matches than fields: the rest are off screen or cannot be operated.
+                v["matched"] = json!(controls["tree"]["nodes"].as_array().map_or(0, Vec::len));
             }
         }
         if image {
@@ -496,7 +625,15 @@ impl Session {
             } else {
                 pixels.full()
             };
-            let bytes = pixels.png(region)?;
+            let (region, bytes) = if view == (b.w, b.h) {
+                (region, pixels.png(region)?)
+            } else {
+                let small = pixels.shrink(view.0, view.1);
+                let mut part = region.json();
+                to_view(&mut part, b, view);
+                let part = routing::bounds(&json!({"bounds":part}), Rect::default());
+                (part, small.png(part)?)
+            };
             v["image_region"] = region.json();
             if let Some(path) = q["output"].as_str() {
                 let f = std::path::Path::new(path);
@@ -514,13 +651,34 @@ impl Session {
             } else {
                 v["png"] = json!(B64.encode(bytes))
             }
+            self.frame = Some((rev.clone(), pixels));
         }
         if b != self.area(h)? {
             return Err(err("stale_observation"));
         }
+        let mut fields = v["fields"].clone();
+        // An action finds its field by repeating this inspection, filter included.
+        if !filter.is_null() {
+            for field in fields.as_array_mut().into_iter().flatten() {
+                field["_filter"] = filter.clone();
+            }
+        }
+        if view != (b.w, b.h) {
+            for (list, key) in [("fields", "bounds"), ("windows", "client")] {
+                for row in v.get_mut(list).and_then(V::as_array_mut).into_iter().flatten() {
+                    to_view(&mut row[key], b, view);
+                }
+            }
+            if let Some(nodes) = v.get_mut("tree").and_then(|t| t["nodes"].as_array_mut()) {
+                for node in nodes {
+                    to_view(&mut node["bounds"], b, view);
+                }
+            }
+        }
         self.seen.insert(
             h,
             Seen {
+                view,
                 dpi: if h != 0 {
                     unsafe { GetDpiForWindow(h as HWND) }
                 } else {
@@ -533,7 +691,7 @@ impl Session {
                 },
                 revision: rev,
                 b,
-                fields: v["fields"].clone(),
+                fields,
                 positions: stack.iter().map(|w| rect(*w)).collect(),
                 stack,
             },
@@ -606,14 +764,25 @@ impl Session {
         v["wait"] = json!({"matched":matched,"condition":cond,"error":issue,"elapsed_ms":start.elapsed().as_millis()as u64,"appeared":appeared,"appeared_windows":self.rows(&appeared,Rect::default())});
         match self.observe(h, false, true, q, before) {
             Ok(mut frame) => {
-                for name in ["revision", "width", "height", "image_region", "png", "path"] {
+                for name in [
+                    "revision",
+                    "width",
+                    "height",
+                    "source_width",
+                    "source_height",
+                    "image_region",
+                    "png",
+                    "path",
+                ] {
                     if let Some(val) = frame.get_mut(name) {
                         v[name] = val.take()
                     }
                 }
-                frame["width"] = v["width"].clone();
-                frame["height"] = v["height"].clone();
-                frame["revision"] = v["revision"].clone();
+                for name in ["width", "height", "source_width", "source_height", "revision"] {
+                    if let Some(val) = v.get(name) {
+                        frame[name] = val.clone();
+                    }
+                }
                 v["frame"] = frame
             }
             Err(e) => v["frame_unavailable"] = e["code"].clone(),
@@ -639,6 +808,8 @@ impl Session {
             None
         };
         let before = focus::count();
+        let (home, stamp) = (fg(), input::stamp());
+        let around = if work || op == "read" { vec![] } else { windows() };
         *attempted = op != "read";
         let mut request = q.clone();
         request["_target"] = json!(self.targets[&h].tag.token());
@@ -653,8 +824,19 @@ impl Session {
         if interfered && receiver != 0 {
             self.routes.avoid_provider(receiver)
         }
+        let mut returned = false;
+        if !work && op != "read" {
+            match focus::give_back(h, home, stamp, &around) {
+                focus::Back::Yes => returned = true,
+                focus::Back::Later(debt) => self.owed = Some(debt),
+                focus::Back::No => {}
+            }
+        }
         match reply {
-            Ok(v) => {
+            Ok(mut v) => {
+                if returned {
+                    v["foreground_returned"] = json!(true);
+                }
                 self.routes.remember_field(field, op, &v, interfered);
                 Ok(v)
             }
@@ -666,12 +848,26 @@ impl Session {
             }
         }
     }
+    fn repay(&mut self) -> bool {
+        let Some(debt) = self.owed.take() else {
+            return false;
+        };
+        let started = Instant::now();
+        while debt.open() && started.elapsed() < Duration::from_millis(200) {
+            sleep(20);
+        }
+        if debt.open() && !debt.void() {
+            self.owed = Some(debt);
+            return false;
+        }
+        debt.pay()
+    }
     fn step(&mut self, h: H, seen: &Seen, q: &V, pts: &[input::Pt], attempted: &mut bool) -> R {
         let op = text(q, "action");
         let mut dest = h;
         let mut guard = focus::Protection::default();
-        if h != 0 && !binding::enabled(h) && op != "read" {
-            return Err(err("target_unavailable"));
+        if h != 0 && op != "read" {
+            binding::available(h)?;
         }
         if h != 0 && q["via"] == "foreground" && self.work_target(h) {
             return Err(err("work_screen_only"));
@@ -725,9 +921,15 @@ impl Session {
             if q["via"] == "pen" && !self.work_target(dest) {
                 return Err(err("virtual_unavailable"));
             }
+            // Another work window may cover this point even when the center
+            // of the target was visible at observation. Stacking order is not
+            // part of a window revision, so raise the target without focus.
+            if h != 0 && self.work_target(dest) && root(input::hit(pts[0])) != dest {
+                present_at(dest, pts[0]);
+            }
             let recipient = input::hit(pts[0]);
-            if root(recipient) != dest || pid(recipient) != pid(dest) {
-                return Err(err("occluded"));
+            if !belongs(dest, recipient) {
+                return Err(covered(root(recipient), self.work_target(dest)));
             }
             let tag = binding::Tag::bind(recipient)?;
             self.clicked.clear();
@@ -740,10 +942,32 @@ impl Session {
                 && matches!(op, "drag" | "click");
             let automatic = isolated || matches!(text(q, "via"), "" | "auto");
             let mut fallback = None;
+            // Composition surfaces ignore posted messages. The work screen can
+            // touch them. In place, only their accessible controls respond.
+            if input::pointer_surface(recipient)
+                && q["via"] != "foreground"
+                && (!work && op != "cursor" || op == "scroll" && class(recipient) == "Windows.UI.Core.CoreWindow")
+            {
+                let control = (automatic && op == "click" && self.targets.contains_key(&dest))
+                    .then(|| routing::Routes::surface(dest, pts[0]))
+                    .flatten();
+                let Some((f, pattern)) = control else {
+                    return Err(err("surface_unsupported"));
+                };
+                self.check(h, seen)?;
+                let mut request = q.clone();
+                if pattern == "toggle" {
+                    request["value"] = json!("invert")
+                }
+                let mut v = self.field_action(dest, pattern, &request, &f, attempted)?;
+                v["window"] = json!(dest);
+                v["selected_by"] = json!("control_pattern");
+                return Ok(v);
+            }
             if automatic
                 && op == "click"
                 && self.targets.contains_key(&dest)
-                && let Some((f, pattern)) = self.routes.click(dest, recipient, pts[0], &seen.fields)
+                && let Some((f, pattern)) = self.routes.click(dest, recipient, pts[0], seen.all_fields())
             {
                 self.check(h, seen)?;
                 if !tag.live() || input::hit(pts[0]) != recipient {
@@ -775,7 +999,7 @@ impl Session {
                 && self.routes.prefer_messages(recipient);
             if skip_contact
                 && op == "drag"
-                && class(recipient) == "Microsoft.UI.Content.DesktopChildSiteBridge"
+                && input::pointer_surface(recipient)
             {
                 return fail(
                     "contact_backoff",
@@ -854,6 +1078,7 @@ impl Session {
             }
             return Ok(outcome);
         }
+        let mut last = 0;
         let clicked = if matches!(op, "key" | "type" | "paste")
             && q.get("field").is_none()
             && q["via"] != "foreground"
@@ -862,14 +1087,21 @@ impl Session {
                 Some(s) if s.valid() && self.targets.get(&s.window).is_some_and(Target::live) => {
                     s.child
                 }
-                Some(_) => return Err(err("target_changed")),
+                // A reload or a closed page ends the clicked control but not the window.
+                // Shortcuts still have a recipient; text needs a new click.
+                Some(s) if op == "key" => {
+                    last = s.window;
+                    self.clicked.remove(&h);
+                    0
+                }
+                Some(_) => return Err(err("click_again")),
                 None => 0,
             }
         } else {
             0
         };
         if h == 0 {
-            dest = root(clicked);
+            dest = if clicked != 0 { root(clicked) } else { last };
             if !self.targets.contains_key(&dest) || !self.work_target(dest) {
                 return Err(err("not_attached"));
             }
@@ -935,7 +1167,7 @@ impl Session {
                     .find(|f| num(f, "handle") == clicked as i64 && f["role"] == "edit")
                     .cloned()
             };
-            let field = if let Some(f) = find(&seen.fields).or_else(|| cached.clone()) {
+            let field = if let Some(f) = find(seen.all_fields()).or_else(|| cached.clone()) {
                 f
             } else {
                 let all = probe::query(dest, "inspect", &V::Null, &V::Null, probe::PATIENT)?;
@@ -945,13 +1177,20 @@ impl Session {
             if !self.clicked.get(&h).is_some_and(binding::Seat::valid) {
                 return Err(err("target_changed"));
             }
-            let mut v = self.field_action(dest, "type", q, &field, attempted)?;
-            v["selected_by"] = json!(if cached.is_some() {
-                "verified_edit"
-            } else {
-                "clicked_edit"
-            });
-            return Ok(v);
+            match self.field_action(dest, "type", q, &field, attempted) {
+                Ok(mut v) => {
+                    v["selected_by"] = json!(if cached.is_some() {
+                        "verified_edit"
+                    } else {
+                        "clicked_edit"
+                    });
+                    return Ok(v);
+                }
+                // An explicit message inserts at the caret of a field with text.
+                Err(e)
+                    if q["via"] == "message" && !*attempted && e["code"] == "occupied_field" => {}
+                Err(e) => return Err(e),
+            }
         }
         if !matches!(op, "key" | "type" | "paste") {
             return Err(err("unknown_field"));
@@ -972,13 +1211,24 @@ impl Session {
             }
             Ok(())
         });
-        if op == "key"
-            && matches!(
-                text(q, "key").to_ascii_lowercase().as_str(),
-                "enter" | "escape" | "esc" | "tab" | "return"
-            )
-        {
-            self.clicked.clear()
+        let key = text(q, "key").to_ascii_lowercase();
+        if op == "key" && matches!(key.as_str(), "enter" | "escape" | "esc" | "tab" | "return") {
+            // A page or canvas stays the keyboard recipient after Enter or Tab. A native
+            // control may have passed the focus on.
+            let keeps = matches!(key.as_str(), "enter" | "return" | "tab")
+                && self
+                    .clicked
+                    .get(&h)
+                    .is_some_and(|s| input::whole_surface(s.child) && s.valid());
+            if !keeps {
+                self.clicked.clear()
+            }
+        }
+        // Posted characters queue up. Wait until a long text has been taken in.
+        let length = text(q, "text").len() as u64;
+        if op == "type" && length > 200 && reply.is_ok() {
+            // The text is already delivered, so a failed look at the window is not an error.
+            let _ = self.settle_after_click(h, seen, (1000 + length * 2).min(8000));
         }
         reply
     }
@@ -990,9 +1240,33 @@ impl Session {
             .filter(|s| s.revision == text(q, "revision"))
             .cloned()
             .ok_or_else(|| err("stale_observation"))?;
-        if self.check(h, &seen).is_err() {
+        if let Err(e) = self.check(h, &seen) {
             self.seen.remove(&h);
-            return Err(err("stale_observation"));
+            if matches!(text(&e, "code"), "minimized" | "stopped_by_user" | "session_ended" | "paused") {
+                return Err(e);
+            }
+            let mut stale = err("stale_observation");
+            stale["reason"] = e["code"].clone();
+            return Err(stale);
+        }
+        if h != 0 && unsafe { IsHungAppWindow(h as HWND) } != 0 {
+            return Err(err("target_hung"));
+        }
+        let normalized = match text(q, "units") {
+            "" | "pixels" => false,
+            "normalized" => true,
+            _ => return fail("invalid_argument", "units must be pixels or normalized."),
+        };
+        let scale = (normalized || seen.view != (seen.b.w, seen.b.h)).then_some(input::Scale {
+            space: seen.view,
+            target: (seen.b.w, seen.b.h),
+            normalized,
+        });
+        if flag(q, "verify_view") && self.frame.as_ref().is_none_or(|f| f.0 != seen.revision) {
+            let mut e = err("invalid_argument");
+            e["message"] = json!("verify_view needs the revision of the latest image. Capture first.");
+            e["revision_valid"] = json!(true);
+            return Err(e);
         }
         let many = cmd == "sequence";
         let mut one = q.clone();
@@ -1028,6 +1302,7 @@ impl Session {
             if many
                 && [
                     "window", "session", "display", "revision", "command", "after", "output",
+                    "units", "verify_view", "max_side",
                 ]
                 .iter()
                 .any(|k| s.get(*k).is_some())
@@ -1049,8 +1324,11 @@ impl Session {
                     | "scroll"
                     | "cursor"
             ) {
-                input::points(s, seen.b).map_err(|e| {
-                    if h == 0 && e["code"] == "outside_window" {
+                input::points(s, seen.b, scale).map_err(|mut e| {
+                    if normalized && e["code"] == "outside_window" {
+                        e["message"] = json!("Normalized coordinates run from 0 to 1000.");
+                        e
+                    } else if h == 0 && e["code"] == "outside_window" {
                         err("outside_display")
                     } else {
                         e
@@ -1064,6 +1342,9 @@ impl Session {
             }
             if op == "key" {
                 input::keys(text(s, "key"))?;
+            }
+            if s.get("repeat").is_some() && (op != "key" || !(1..=500).contains(&num(s, "repeat"))) {
+                return Err(err("invalid_repeat"));
             }
             if op == "paste" {
                 clipboard::Content::from(s)?;
@@ -1117,6 +1398,48 @@ impl Session {
         result
     }
 
+    // A page can scroll without any window changing, which a revision cannot see.
+    // Compare what surrounds each point with the image the agent chose it from.
+    fn moved(
+        &self,
+        h: H,
+        seen: &Seen,
+        plan: &[Vec<Vec<input::Pt>>],
+        shown: Option<&Image>,
+    ) -> R<Option<V>> {
+        let shown = shown.or(self.frame.as_ref().map(|f| &f.1));
+        let Some(old) = shown.filter(|_| plan.iter().flatten().any(|p| !p.is_empty())) else {
+            return Ok(None);
+        };
+        let now = self.surface.pixels(h, seen.b)?;
+        if (now.w, now.h) != (old.w, old.h) {
+            return Err(err("target_changed"));
+        }
+        let reach = 32 * seen.dpi.max(96) as i32 / 96;
+        let differs = |p: &input::Pt| {
+            let (x, y) = (p.0 - seen.b.x, p.1 - seen.b.y);
+            let (left, right) = ((x - reach).max(0), (x + reach).min(now.w));
+            let (top, bottom) = ((y - reach).max(0), (y + reach).min(now.h));
+            let mut count = 0;
+            for row in top..bottom {
+                let span = ((row * now.w + left) * 4) as usize..((row * now.w + right) * 4) as usize;
+                let pairs = now.data[span.clone()].chunks_exact(4).zip(old.data[span].chunks_exact(4));
+                count += pairs.filter(|(a, b)| a[..3] != b[..3]).count();
+            }
+            // A blinking caret is not a different view.
+            count * 40 > ((right - left) * (bottom - top)) as usize
+        };
+        let step = plan.iter().position(|paths| {
+            paths.iter().any(|p| p.first().is_some_and(differs) || p.last().is_some_and(differs))
+        });
+        Ok(step.map(|i| {
+            let mut e = err("view_changed");
+            e["failed_step"] = json!(i + 1);
+            e["failed_step_attempted"] = json!(false);
+            e["effect"] = json!("not_attempted");
+            e
+        }))
+    }
     pub fn drain_pending(&mut self) {
         if let Some(Plan {
             h,
@@ -1151,16 +1474,26 @@ impl Session {
         } else {
             None
         };
+        let shown = self
+            .frame
+            .take_if(|_| !matches!(cmd, "read" | "cursor" | "hover"))
+            .filter(|f| f.0 == seen.revision)
+            .map(|f| f.1);
         if !matches!(cmd, "read" | "cursor") {
             self.seen.clear();
         }
+        let mut error = if flag(q, "verify_view") {
+            self.moved(h, seen, plan, shown.as_ref())?
+        } else {
+            None
+        };
+        let steps = if error.is_some() { &[] } else { steps };
         let _shield = self
             .work
             .as_ref()
             .filter(|_| !matches!(cmd, "read" | "cursor"))
             .map(|s| focus::Shield::raise(s, &self.targets));
         let mut results = vec![];
-        let mut error = None;
         let mut settle_budget = Duration::from_millis(1500);
         for (i, s) in steps.iter().enumerate() {
             let mut attempted = false;
@@ -1184,7 +1517,7 @@ impl Session {
                     && matches!(text(&steps[i - 1], "action"), "click" | "double_click")
                     && matches!(text(s, "action"), "type" | "key" | "paste")
                 {
-                    self.settle_after_click(h, seen)?;
+                    self.settle_after_click(h, seen, 1500)?;
                     self.check(h, seen)?;
                 } else {
                     self.check(h, seen)?;
@@ -1214,10 +1547,7 @@ impl Session {
                             (
                                 candidate,
                                 t.pid,
-                                windows()
-                                    .into_iter()
-                                    .filter(|&w| pid(w) == t.pid)
-                                    .collect::<Vec<_>>(),
+                                windows(),
                             )
                         })
                 } else {
@@ -1227,7 +1557,11 @@ impl Session {
                 let stamp = input::stamp();
                 self.pending_popup = None;
                 let paths = &plan[i];
+                let owed = self.owed.is_some();
                 let mut out = self.step(h, seen, s, &paths[0], &mut attempted)?;
+                if owed && self.repay() {
+                    out["foreground_returned"] = json!(true);
+                }
                 for (index, pts) in paths.iter().enumerate().skip(1) {
                     tasks::boundary(&self.life)?;
                     let mut started = false;
@@ -1294,9 +1628,10 @@ impl Session {
                     }
                 }
                 Err(mut e) => {
-                    if i == 0 && !attempted && e["code"] == "occupied_field" {
+                    // Nothing was sent, so the agent's view is still current.
+                    if i == 0 && !attempted && self.check(h, seen).is_ok() {
                         self.seen.insert(h, seen.clone());
-                        attempted = false;
+                        e["revision_valid"] = json!(true);
                     }
                     e["failed_step"] = json!(i + 1);
                     e["failed_step_attempted"] = json!(attempted);
@@ -1333,6 +1668,13 @@ impl Session {
                     v[key] = e[key].clone();
                 }
             }
+        }
+        if v["ok"] == true
+            && let (Some(old), Some((_, new))) = (&shown, &self.frame)
+            && (old.w, old.h) == (new.w, new.h)
+            && new.diff(old).is_none()
+        {
+            v["frame_unchanged"] = json!(true);
         }
         if v["ok"] == false { Err(v) } else { Ok(v) }
     }
@@ -1395,7 +1737,12 @@ impl Session {
             let children: Vec<_> = windows()
                 .into_iter()
                 .filter(|&w| {
-                    if previous.contains(&w) || self.targets.contains_key(&w) || pid(w) != p {
+                    let owned = unsafe { GetWindow(w as HWND, GW_OWNER) as H == h };
+                    if previous.contains(&w)
+                        || self.targets.contains_key(&w)
+                        // A picker may run in another process while it blocks this window.
+                        || pid(w) != p && !(blocked && owned)
+                    {
                         return false;
                     }
                     let b = client(w);
@@ -1420,7 +1767,7 @@ impl Session {
                 return None;
             }
             if let Some(&w) = children.first() {
-                let mut target = Target::new(w, p).ok()?;
+                let mut target = Target::new(w, pid(w)).ok()?;
                 if !self.work_target(w) {
                     target.place(work.area, false).ok()?;
                 }
@@ -1450,7 +1797,19 @@ impl Session {
     pub fn dispatch(&mut self, q: &V) -> R {
         let cmd = text(q, "command");
         let h = num(q, "window") as H;
-        if !self.session.is_empty() && ipc::label(q) != self.session {
+        if !self.session.is_empty() && ipc::label(q) != self.session && !self.life.expired() {
+            // Looking around does not disturb the session that owns the desktop.
+            match cmd {
+                "windows" => return Ok(list(q)),
+                "status" | "displays" => return Ok(outsider(self.status())),
+                _ => {}
+            }
+        }
+        // Nothing ends a screen opened without an owner, so anyone may close it.
+        if !self.session.is_empty()
+            && ipc::label(q) != self.session
+            && !(cmd == "stop" && self.life.unowned())
+        {
             return Err(err(if self.life.expired() {
                 "worker_draining"
             } else {
@@ -1468,7 +1827,16 @@ impl Session {
                 }
                 return Ok(v);
             }
-            "windows" => return Ok(list(q)),
+            "windows" => {
+                let mut v = list(q);
+                for row in v["windows"].as_array_mut().into_iter().flatten() {
+                    if let Some(t) = self.targets.get(&(num(row, "window") as H)) {
+                        row["attached"] = json!(true);
+                        row["managed"] = json!(t.moved);
+                    }
+                }
+                return Ok(v);
+            }
             "start" => return self.start(q, flag(q, "virtual")),
             #[cfg(feature = "hermes")]
             "_gateway" => return self.gateway(q),
@@ -1521,6 +1889,11 @@ impl Session {
         {
             return Err(err("invalid_condition"));
         }
+        // Reject a bad size before any input, not when the image after it is taken.
+        view_size(q, Rect::default())?;
+        if text(q, "after").starts_with("element_") && text(q, "label").is_empty() {
+            return Err(err("label_required"));
+        }
         if (q["display"] == "virtual" && h != 0 && cmd != "move")
             || h == 0 && matches!(cmd, "inspect" | "read" | "attach" | "move" | "release")
         {
@@ -1528,6 +1901,10 @@ impl Session {
         }
         if q["via"] == "pen" && self.work.is_none() {
             return Err(err("virtual_unavailable"));
+        }
+        if cmd == "attach" && flag(q, "raise") {
+            self.bind(h, num(q, "pid") as _, "", false)?;
+            show(h);
         }
         match cmd {
             "move" | "attach" => self.bind(
