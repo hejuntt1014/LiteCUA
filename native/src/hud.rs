@@ -3,7 +3,10 @@ use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use windows_sys::Win32::System::{LibraryLoader::GetModuleHandleW, Memory::*};
+use windows_sys::Win32::{
+    System::{LibraryLoader::GetModuleHandleW, Memory::*},
+    UI::Input::*,
+};
 static BANNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static VIEW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static HOTKEY: AtomicBool = AtomicBool::new(false);
@@ -18,15 +21,15 @@ pub fn refresh() {
         }
     }
 }
-/// Change the preview window's height by `delta`, keeping it on its screen.
-pub fn grow(delta: i32) {
+/// Change the preview window's height by `delta`, keeping it on its screen. Returns the change made.
+pub fn grow(delta: i32) -> i32 {
     let h = VIEW.load(Ordering::Acquire) as HWND;
-    if h.is_null() || delta == 0 {
-        return;
+    if h.is_null() {
+        return 0;
     }
     unsafe {
         if IsZoomed(h) != 0 || IsIconic(h) != 0 {
-            return;
+            return 0;
         }
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(h, &mut r);
@@ -34,9 +37,14 @@ pub fn grow(delta: i32) {
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info);
         let area = info.rcWork;
-        let height = (r.bottom - r.top + delta).min(area.bottom - area.top);
+        let old = r.bottom - r.top;
+        let height = (old + delta).min(area.bottom - area.top);
+        if height == old {
+            return 0;
+        }
         let top = r.top.min(area.bottom - height).max(area.top);
         SetWindowPos(h, null_mut(), r.left, top, r.right - r.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        height - old
     }
 }
 static WATCH: AtomicBool = AtomicBool::new(false);
@@ -61,29 +69,41 @@ impl Locator {
     }
     pub fn finish_pen(&self, last: input::Pt) -> Option<&'static str> {
         unsafe {
-            sleep(24);
-            let mut c = CURSORINFO::default();
-            c.cbSize = size_of_val(&c) as _;
             let origin = (*LAST_MAIN.lock().unwrap())?;
-            if GetCursorInfo(&mut c) == 0
-                || c.flags & 2 == 0
-                || (c.ptScreenPos.x, c.ptScreenPos.y) != last
-                || [1, 2, 4, 5, 6].iter().any(|k| GetAsyncKeyState(*k) < 0)
-            {
-                return None;
-            }
-            if display::screens().iter().any(|s| {
-                s.primary && s.b.contains(origin.0, origin.1) && !s.b.contains(last.0, last.1)
-            }) {
+            let at = || {
                 let mut p = POINT::default();
-                if GetPhysicalCursorPos(&mut p) != 0
-                    && (p.x, p.y) == last
-                    && SetPhysicalCursorPos(origin.0, origin.1) != 0
-                {
-                    return Some("restored");
+                (GetPhysicalCursorPos(&mut p) != 0).then_some((p.x, p.y))
+            };
+            // Windows turns a tap into a mouse click some time after the pen lifts, and
+            // this process keeps reading the old position. Any third position means
+            // the person has moved the mouse since.
+            let started = Instant::now();
+            loop {
+                sleep(24);
+                let now = at()?;
+                // A very short stroke leaves the pointer at its start.
+                let there = (now.0 - last.0).abs() <= 8 && (now.1 - last.1).abs() <= 8;
+                if !there && now != origin {
+                    return None;
+                }
+                let free = [1, 2, 4, 5, 6].iter().all(|k| GetAsyncKeyState(*k) >= 0);
+                let waited = started.elapsed().as_millis();
+                if free && (there || waited > 200) {
+                    break;
+                }
+                if waited > 400 {
+                    return None;
                 }
             }
-            Some("left_in_place")
+            if !display::screens().iter().any(|s| {
+                s.primary && s.b.contains(origin.0, origin.1) && !s.b.contains(last.0, last.1)
+            }) {
+                return Some("left_in_place");
+            }
+            // The first call only refreshes a stale position.
+            let back = SetPhysicalCursorPos(origin.0 + 1, origin.1) != 0
+                && SetPhysicalCursorPos(origin.0, origin.1) != 0;
+            Some(if back { "restored" } else { "left_in_place" })
         }
     }
 }
@@ -101,7 +121,57 @@ static POINT_STATE: Mutex<Option<(input::Pt, bool, bool, Instant)>> = Mutex::new
 static LAST_DOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CHANNEL: Mutex<usize> = Mutex::new(0);
 pub fn stop() {
-    STOP.store(true, Ordering::Release)
+    STOP.store(true, Ordering::Release);
+    ipc::note_stop();
+}
+// Pressing Esc twice stops the agent. Watching the keyboard without claiming the
+// key leaves a single Esc to the user's own app, and our own Esc is not counted.
+const TWICE: Duration = Duration::from_millis(600);
+#[derive(Default)]
+struct Escape {
+    down: bool,
+    last: Option<Instant>,
+}
+impl Escape {
+    unsafe fn watch(h: HWND) -> bool {
+        let device = RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 6,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: h,
+        };
+        RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0
+    }
+    unsafe fn input(&mut self, l: isize) {
+        let mut raw = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let n = GetRawInputData(
+            l as _,
+            RID_INPUT,
+            (&mut raw as *mut RAWINPUT).cast(),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if n == u32::MAX || n == 0 || raw.header.dwType != RIM_TYPEKEYBOARD {
+            return;
+        }
+        let key = raw.data.keyboard;
+        if key.ExtraInformation as usize == input::OURS {
+            return;
+        }
+        if key.VKey != VK_ESCAPE {
+            self.last = None;
+            return;
+        }
+        let down = key.Flags & 1 == 0;
+        if down && !self.down {
+            if self.last.is_some_and(|t| t.elapsed() < TWICE) {
+                stop();
+            }
+            self.last = Some(Instant::now());
+        }
+        self.down = down;
+    }
 }
 pub fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
@@ -192,7 +262,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let right = client(h as H).w - x;
             if right
                 < chrome::ui(if HOTKEY.load(Ordering::Relaxed) {
-                    77
+                    89
                 } else {
                     50
                 })
@@ -207,7 +277,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let right = client(h as H).w - l as i16 as i32;
             let hot = right
                 < chrome::ui(if HOTKEY.load(Ordering::Relaxed) {
-                    77
+                    89
                 } else {
                     50
                 });
@@ -383,12 +453,12 @@ unsafe fn run() {
     let mut locating = false;
     if !scoped && !cfg!(feature = "hermes") {
         HOTKEY.store(
-            RegisterHotKey(null_mut(), 1, MOD_NOREPEAT, VK_ESCAPE as u32) != 0,
+            Escape::watch(marker),
             Ordering::Release,
         );
         let registered = HOTKEY.load(Ordering::Relaxed);
         let width = chrome::ui(
-            if windows_language() { 232 } else { 258 } - if registered { 0 } else { 27 },
+            if windows_language() { 244 } else { 270 } - if registered { 0 } else { 39 },
         );
         let tag = create(
             2,
@@ -409,6 +479,7 @@ unsafe fn run() {
             glow::edge(create(4, x, y, w, h), Rect { x, y, w, h }, b, d);
         }
     }
+    let mut escape = Escape::default();
     let mut view: HWND = null_mut();
     let mut last = Instant::now();
     let mut shown = false;
@@ -418,8 +489,8 @@ unsafe fn run() {
     while ALIVE.load(Ordering::Acquire) && !stopped() {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-            if msg.message == WM_HOTKEY {
-                STOP.store(true, Ordering::Release)
+            if msg.message == WM_INPUT {
+                escape.input(msg.lParam)
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -445,8 +516,12 @@ unsafe fn run() {
                 4,
             );
             VIEW.store(view as H, Ordering::Release);
+            chrome::fit(true);
             ShowWindow(view, SW_SHOWNOACTIVATE);
             refresh();
+        }
+        if !view.is_null() {
+            chrome::fit(false);
         }
         let current = !view.is_null() && IsWindowVisible(view) != 0 && IsIconic(view) == 0;
         if visible != current {

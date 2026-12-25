@@ -106,6 +106,20 @@ pub fn pause_name(label: &str) -> String {
 pub fn interrupt(label: &str) {
     event(&pause_name(label)).set()
 }
+// Tells the agent's client that the user ended the session, after the worker is gone.
+static SESSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+fn stop_name(label: &str) -> String {
+    format!("{}-stopped", pause_name(label))
+}
+pub fn stop_notice(label: &str) -> Handle {
+    unsafe { Handle(CreateEventW(null(), 1, 0, wide(&stop_name(label)).as_ptr())) }
+}
+pub fn note_stop() {
+    let label = SESSION.lock().unwrap().clone();
+    if !label.is_empty() {
+        event(&stop_name(&label)).set()
+    }
+}
 pub fn label(q: &V) -> &str {
     q["session"].as_str().unwrap_or("local")
 }
@@ -245,6 +259,12 @@ fn send_once(q: &V) -> R {
         if !busy() && !launched {
             if matches!(cmd, "status" | "windows" | "displays" | "peek") {
                 return Session::default().dispatch(&q);
+            }
+            // The worker may have died with windows on the work screen.
+            if cmd == "stop" {
+                let count = recover();
+                display::sweep();
+                return Ok(json!({"ok":true,"stopped":true,"recovered_windows":count}));
             }
             if !matches!(cmd, "start" | "_gateway") {
                 return Err(err("not_started"));
@@ -404,6 +424,7 @@ impl Lifetime {
                     return Err(err("invalid_owner"));
                 }
             }
+            *SESSION.lock().unwrap() = label.into();
             self.pause = Handle(CreateEventW(
                 null(),
                 1,
@@ -418,10 +439,17 @@ impl Lifetime {
             Ok(())
         }
     }
+    /// No process or host session is tied to this screen, so it cannot tell when its opener has gone.
+    pub fn unowned(&self) -> bool {
+        self.owner.0.is_null() && self.end.0.is_null()
+    }
     pub fn expired(&self) -> bool {
         self.end.done() || self.owner.done() || hud::stopped()
     }
     pub fn guard(&self) -> R<()> {
+        if hud::stopped() {
+            return Err(err("stopped_by_user"));
+        }
         if self.expired() {
             return Err(err("session_ended"));
         }
@@ -477,6 +505,8 @@ pub fn worker() {
             }
             s.drain_pending();
             s.poll_popup();
+            s.tidy();
+            clipboard::settle_late(false);
             if let Some((q, h)) = incoming {
                 s.life.peer = h;
                 let v = result(s.dispatch(&q));

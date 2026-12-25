@@ -27,10 +27,21 @@ pub struct Gesture {
 fn on_work(area: Option<Rect>) -> bool {
     area.is_some_and(|b| input::cursor().is_ok_and(|p| b.contains(p.0, p.1)))
 }
+// A framework such as Chromium captures on the top-level window that contains
+// the child receiving the pointer. Both belong to the same gesture.
+fn holds(capture: H, receiver: H) -> bool {
+    capture != 0
+        && (capture == receiver
+            || unsafe {
+                IsChild(capture as HWND, receiver as HWND) != 0
+                    && GetWindowThreadProcessId(capture as HWND, null_mut())
+                        == GetWindowThreadProcessId(receiver as HWND, null_mut())
+            })
+}
 impl Gesture {
     pub fn new(receiver: H, work: bool, verbose: bool, menu_click: bool) -> R<Self> {
         let capture = binding::gui(receiver)?.hwndCapture as H;
-        if capture == receiver && !menu_click {
+        if holds(capture, receiver) && !menu_click {
             return fail(
                 "capture_busy",
                 "The target already holds mouse capture. No new gesture was started.",
@@ -75,14 +86,14 @@ impl Gesture {
     pub fn sample(&self) -> R<()> {
         let capture = binding::gui(self.receiver)?.hwndCapture as H;
         let mut stats = self.stats.get();
-        if capture != 0 && capture != self.receiver && capture != self.prior_menu_capture {
+        if capture != 0 && !holds(capture, self.receiver) && capture != self.prior_menu_capture {
             return Err(err("capture_changed"));
         }
         let ts = self.started.elapsed().as_millis() as u64;
         stats.max_gap_ms = stats.max_gap_ms.max(ts - stats.gap);
         stats.gap = ts;
         stats.samples += 1;
-        stats.captured += (capture == self.receiver) as u32;
+        stats.captured += holds(capture, self.receiver) as u32;
         stats.focus_changes += (fg() != self.front) as u32;
         let pos = input::cursor().ok();
         if let Some(pt) = pos {
@@ -130,7 +141,7 @@ impl Gesture {
     }
     pub fn report(&self) -> V {
         let same =
-            || binding::gui(self.receiver).is_ok_and(|s| s.hwndCapture as H == self.receiver);
+            || binding::gui(self.receiver).is_ok_and(|s| holds(s.hwndCapture as H, self.receiver));
         // A slow app releases capture only once it has handled the press.
         for _ in 0..80 {
             if !same() {

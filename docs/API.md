@@ -33,42 +33,51 @@ Uninstall removes the managed client entry. Other clients keep their shared skil
 
 ## MCP tools
 
-Use one active workspace per interactive desktop. `workspace_busy` means another session owns the desktop. After it finishes, start your session and observe again before sending input. `worker_busy` means the engine could not accept the request while processing another command. Check its status when the command finishes. MCP sessions are assigned by the server. The work screen opens on `start`, not on connecting or discovering tools.
+Use one active workspace per interactive desktop. `workspace_busy` means another session owns the desktop. Meanwhile `windows` still works and `status` answers with `busy: true`. After it finishes, start your session and observe again before sending input. A screen opened without an owner process or host session can be closed by any session with `stop`, which returns its windows. `worker_busy` means the engine could not accept the request while processing another command. Check its status when the command finishes. MCP sessions are assigned by the server. The work screen opens on `start`, not on connecting or discovering tools.
 
 | Tool | Arguments and behavior |
 | --- | --- |
 | `status` | Read the current session, capabilities and display state. |
 | `windows` | Filter by optional `app` (executable name). Check `display`, `enabled` and `owner_window` when matching a dialog. Set `titles: true` only when needed. |
 | `start` | Defaults to `mode: "work"`. Use `mode: "window"` to start in place. Optional `pointer` is `"independent"` (default) or `"shared"` for in-place windows. Repeating start preserves bindings. |
-| `use_window` | Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
+| `use_window` | `raise: true` with `placement: "here"` restores a minimized window and brings it forward without activating it. Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
 | `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline PNG. |
 | `observe` | Fresh geometry and a revision for `window` or `display: "virtual"` without pixels. Use in a verified batch and recapture to check results. |
-| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and a PNG sharing one revision. `tree: true` (CLI `--tree`) adds the control hierarchy including static labels. Check `tree.truncated` at the 512-node or 40-level limit. Use the linked field ID for input. |
-| `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Returns up to 2048 characters. |
+| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and a PNG sharing one revision. `tree: true` (CLI `--tree`) adds the control hierarchy including static labels. Check `tree.truncated` at the 512-node or 40-level limit. Use the linked field ID for input. Actionable controls appear in both lists, so request the tree only for static text or hierarchy. Filter long lists and web pages with `role` (comma-separated, such as `Button,Edit,Hyperlink`) or `name_contains` (CLI `--name-contains`). A filter searches up to 6000 controls and 100 levels, and also lists links and menu items that can be invoked. `matched` above the number of fields means that some matches are off screen or cannot be operated. `truncated` means the search stopped early. |
+| `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Some grids, such as Excel, count their headers as row and column 0, so check the returned `cell` name. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `act_sequence` | One target and `revision`, 1–64 input objects in `actions`, optional final feedback. |
 | `task` | Check a batch by `task_id`. Operations include `status`, `wait`, `pause`, `resume` and `cancel`. Set `image: true` for a progress frame. |
 | `release` | `window` restores its original position. Add matching `pid` and `primary: true` to hand it to the user. |
 | `finish` | Return all managed windows and close the work screen. The driver remains installed. |
 
-`act` accepts one operation. Use physical pixels relative to the original image. If your client scales images, convert back with the reported width and height. A display image has its own revision and coordinate origin. Its `windows` list includes related popups in front-to-back order. For a dialog on another monitor, bind it separately and use its own revision. Recheck the parent when the dialog closes.
+`act` accepts one operation. Use physical pixels relative to the original image. If your client scales images, convert back with the reported width and height, or let LiteCUA do it with `max_side` or `units` below. A display image has its own revision and coordinate origin. Its `windows` list includes related popups in front-to-back order. For a dialog on another monitor, bind it separately and use its own revision. Recheck the parent when the dialog closes.
 
 | Action | Arguments |
 | --- | --- |
 | `select` | `display: "virtual"` and `x, y` over a visible managed window. Selects it without clicking. |
 | `click` | `x, y` and a window or display. Optional `via: "pen"` for a work-screen tap. |
-| `right_click`, `double_click` | Window or work display and `x, y`. Posted to the visible control. |
-| `scroll` | `x, y, steps` and a window or display. ±1 to ±10 notches. Negative scrolls down. |
+| `right_click`, `middle_click`, `double_click` | Window or work display and `x, y`. Posted to the visible control. |
+| `scroll` | `x, y, steps` and a window or display. ±1 to ±50 notches. Negative scrolls down. |
 | `drag` | Window or work display and an SVG `path` in captured pixels. Each M starts a separate drag. L connects points. Empty subpaths do nothing. Each nonempty subpath counts toward the 64-action limit. On interruption, check `completed_subpaths` and `failed_subpath_attempted`. Omit `via` for automatic routing. |
 | `cursor` | `window, x, y` places a click-through visual pointer in independent mode. It fades when idle and disappears on pause, release or a layout change. |
 | `hover` | `x, y` posts a movement to the visible control. Some applications show hover content only for a physical pointer. |
-| `key` | `window, key`. Enter, Tab, Backspace, Delete, Escape, Space, Home, End, PageUp, PageDown, Left, Right, Up, Down or F1–F12. No global keyboard shortcuts. |
-| `type` | `window, field, text` for one empty, writable field, up to 1024 characters on one line. Optional `via: "uia"`. Explicit `via: "message"` posts characters to the target without a field. |
+| `key` | `window, key`. Enter, Tab, Backspace, Delete, Insert, Escape, Space, Home, End, PageUp, PageDown, arrows, F1–F12, a letter, digit or unshifted symbol, optionally with Ctrl, Alt or Shift. `recipient_closed: true` means the key was delivered and its window or page closed. Win combinations need `via: "foreground"`. |
+| `paste` | One of `text`, `image` (absolute path) or `files` (absolute paths). Borrows the clipboard, presses Ctrl+V in the clicked field and puts the previous content back. `paste_not_read` means the application did not read it. |
+| `type` | `window, field, text` for one empty, writable field, up to 1024 characters on one line. In a clicked native edit, text whose whole content is selected is replaced. Optional `via: "uia"`. Explicit `via: "message"` posts characters to the target without a field. |
 | `invoke` | `window, field` for an inspected button. |
 | `toggle` | `field` and desired `value` of `"on"` or `"off"`. Reads back state after at most one toggle. |
 | `choose`, `expand`, `collapse` | An inspected field offering the requested action. |
 | `range`, `scroll_to` | `field` and a numeric string in `value`. Use the reported range or a vertical percentage from 0 to 100. |
 | `fill` | `entries` contains one to eight distinct `{"field":1,"text":"Ada"}` items from a single inspection. Requires empty, writable fields. |
+
+### Smaller images and other coordinates
+
+Set `max_side` (CLI `--max-side`, 200–8192) on `capture`, `use_window`, `inspect`, `act`, `act_sequence` or `task` to shrink the returned image. For example, 1280 limits the longer side to 1280 pixels. Each revision remembers its own scale. Send coordinates of the image you received and LiteCUA converts them. `width`, `height`, `image_region`, field and tree bounds, and the `client` rows of a work-screen capture use the same scale. `source_width` and `source_height` give the original size. `target` and `appeared_windows` keep physical pixels. Without `max_side` the image has its original size.
+
+Set `units: "normalized"` on `act` or `act_sequence` when a model gives coordinates from 0 to 1000. They always span the whole window or display, even if the image was cropped.
+
+A revision detects moved or resized windows, not a page that scrolled inside one. Set `verify_view: true` (CLI `--verify-view`) on an input to compare the area around each point with the image of that revision. If it differs, the call returns `view_changed` and sends nothing. Add `after: "auto"` to receive the new image in the same call. It needs the revision of the latest image. Animated content can also trigger it.
 
 ### Explicit foreground input
 
@@ -100,9 +109,9 @@ During input, `capture` can return a live `preview_only` image. This preserves t
 ],"after":"auto"}
 ```
 
-Each step takes the arguments of an input action. Set the target, revision and feedback once. A step can include `delay_ms` from 0 to 5000 before execution. Window fields refer to the original inspection. On the display, text and keys still require a valid clicked recipient. Each drag presses and releases independently. The request must fit in 128 KiB including JSON framing.
+Each step takes the arguments of an input action. Set the target, revision and feedback once. A step can include `delay_ms` from 0 to 5000 before execution. To press one key many times, set `repeat` from 1 to 500 on a single `key` action instead of repeating the step. A sequence holds at most 64 steps. Window fields refer to the original inspection. On the display, text and keys still require a valid clicked recipient. Each drag presses and releases independently. The request must fit in 128 KiB including JSON framing.
 
-Check `completed` and each step's `effect`. A posted event remains unverified. A changed window stack, stale layout, rejected action or unknown effect stops further input. `failed_step` starts at 1 and `failed_step_attempted` flags a potentially delivered step. Inspect the result before sending only the remaining actions. No previous action is rolled back. Use separate calls for decisions that depend on changing content inside an otherwise unchanged window.
+Check `completed` and each step's `effect`. A posted event remains unverified. With `after`, `frame_unchanged: true` means the image is identical to the one the action was based on. A changed window stack, stale layout, rejected action or unknown effect stops further input. `failed_step` starts at 1 and `failed_step_attempted` flags a potentially delivered step. Inspect the result before sending only the remaining actions. No previous action is rolled back. Use separate calls for decisions that depend on changing content inside an otherwise unchanged window.
 
 For forms, prefer `inspect` and `fill`. A window sequence can also target an empty native Windows edit with a click immediately followed by `type` without a field. LiteCUA rechecks the clicked control, inserts the text and reads it back. An occupied field stops the sequence. Custom editors may require a different route. Check the actual recipient and contents after unverified input.
 
@@ -120,8 +129,8 @@ Include `after` on input actions or `capture`. With MCP, the result includes one
 | --- | --- |
 | `auto`, `stable` | Compare successive frames until pixels stay stable for at least 110 ms. |
 | `changed` | Compare with a frame taken before input, or at the start of a capture wait. |
-| `window_appeared`, `window_closed` | Watch for a new visible top-level window in the same process or closure of the bound target. |
-| `element_appeared`, `element_enabled` | Look for an exact accessible name in `label` in the target window. |
+| `window_appeared`, `window_closed` | Watch for a new visible top-level window in the same process, or a dialog of another process that blocks the target, such as a browser file picker. Bind it with the `pid` and `window` in `wait.appeared_windows`. `window_closed` watches for closure of the bound target. |
+| `element_appeared`, `element_enabled`, `element_disappeared` | Look for an exact accessible name in `label` in the target window. |
 
 The wait budget is `timeout_ms` (CLI `--timeout-ms`), 100–5000 ms, default 1500. Input delivery, the final capture and provider timeouts can add time. `wait.matched` describes the condition, `effect` describes the input. A timeout returns the latest available state. If the target is blocked or gone, check `wait.appeared`, `frame_unavailable` or `observation_error` before continuing. A failed observation never retries input.
 
@@ -150,11 +159,15 @@ After `start` and `use_window`, translate the model's decision into one tool cal
 
 Leave `via` unset to let LiteCUA choose a control pattern, window messages or independent touch. A coordinate click can use a single matching button or toggle from an inspection. Native controls can also be recognized on demand. A draft inserted into a standard edit control is read back. The current task can reuse verified field metadata after rechecking the control, its location and its state. `status.routing` reports verification, reuse and avoidance counts. Pausing or returning all windows clears the remembered choices.
 
-An action may report `selected_by` or `fallback_from`. Automatic fallback is limited to failures known to precede delivery. No action escalates to foreground input or pen automatically. Explicit `via: "pen"` can move the system pointer. A non-null `pointer_recovery` reports the outcome after pen-up. Check the image before sending another stroke.
+`target_unavailable` means that a window or control could not take input. Its `reason` is `disabled`, `hidden`, `minimized`, `closed`, `hung` or `state_unreadable`, and `unavailable_window` names the window. A disabled window usually has a dialog open, so check `windows`. An action may report `selected_by` or `fallback_from`. Automatic fallback is limited to failures known to precede delivery. No action escalates to foreground input or pen automatically. Some apps, such as Excel when selecting cells or Tk controls, ignore background drags or clicks. On the work screen, repeat that step with an explicit `via: "pen"`. It does not take the keyboard focus, but it borrows the system pointer for a moment and then puts it back. A non-null `pointer_recovery` reports the outcome after pen-up. Check the image before sending another stroke.
 
 Pointer paths must stay on the same control. LiteCUA checks the path before pressing, then checks again as it moves. `input.captured` counts samples where the control held mouse capture. `capture_busy` means a previous press is still active. `capture_changed` or `capture_still_held` can follow partial delivery. Inspect the target and check `failed_step_attempted` before continuing. The engine never releases another application's capture.
 
-Explicit foreground input can return `input_busy` when physical buttons or modifiers are down. A changed or covered edit control requires a fresh inspection or click. Tab, Enter and Escape invalidate the previous keyboard target.
+Explicit foreground input can return `input_busy` when physical buttons or modifiers are down. A changed or covered edit control requires a fresh inspection or click. Escape, and Tab or Enter in a native control, invalidate the previous keyboard target. Web pages and canvases keep it after Tab and Enter.
+
+Windows that draw a composition surface, such as UWP and WinUI apps, ignore posted input. In place, a click uses the accessible control at that point, and other pointer input returns `surface_unsupported`. UWP apps also refuse background keys and scrolling. Use `inspect` and field actions, or the work screen for pointer input.
+
+An error with `revision_valid: true` sent nothing, and the same revision can be used again.
 
 ### Precision touchpads
 
@@ -168,13 +181,15 @@ After input take another image. An `unverified` result means that the event was 
 
 ### Lifecycle
 
-Call `finish` at task end even if work failed. Each MCP host can keep its stdio process alive between prompts. The desktop controller also observes cancellation, pipe closure and the MCP process lifetime. A host which keeps a server alive and sends no finish or cancel gives no reliable turn boundary. Esc or the Stop button remains available. A user takeover or an application opening a modal dialog can interrupt input. A virtual display is part of the same desktop, not a security boundary.
+Call `finish` at task end even if work failed. Each MCP host can keep its stdio process alive between prompts. The desktop controller also observes cancellation, pipe closure and the MCP process lifetime. A host which keeps a server alive and sends no finish or cancel gives no reliable turn boundary. Pressing Esc twice or the Stop button remains available. A single Esc goes to the user's own app. After a user stop, calls return `stopped_by_user`. Call `start` again only when the user asks to continue. If the engine process dies, the next `start` or `finish` returns the windows it left on the work screen. A user takeover or an application opening a modal dialog can interrupt input. A virtual display is part of the same desktop, not a security boundary.
 
 ## CLI
 
 Use `--session` on each command. A private label prevents accidental collisions. The named pipe is scoped to the current Windows user. `--owner-pid` binds the task to a long-lived script or process. If using a terminal directly, always run `stop`. Use the following on a single open Paint window to capture the client without editing the drawing.
 
 ```powershell
+# LiteCUA prints UTF-8, which some consoles do not expect.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $exe = (Resolve-Path .\LiteCUA.exe).Path
 $session = [guid]::NewGuid().ToString('N')
 function Invoke-LiteCua {

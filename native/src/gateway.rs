@@ -619,7 +619,7 @@ impl Session {
                     if !front {
                         return Err(err("foreground_required"));
                     }
-                    let points = input::path(s)?;
+                    let points = input::path(s, None)?;
                     let mut path = String::new();
                     for subpath in points {
                         for (i, (x, y)) in subpath.into_iter().enumerate() {

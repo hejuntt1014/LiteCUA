@@ -152,6 +152,7 @@ fn role(id: i32) -> &'static str {
 unsafe fn inspect(h: H, r: &V) -> R {
     let u: IUIAutomation =
         CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(sys)?;
+    let allowed = family(h);
     let root_el = u
         .ElementFromHandle(windows::Win32::Foundation::HWND(h as _))
         .map_err(sys)?;
@@ -159,19 +160,32 @@ unsafe fn inspect(h: H, r: &V) -> R {
     let b = client(h);
     let q = &r["request"];
     let labels = flag(q, "labels");
-    let mut pending = vec![(root_el, 0usize, 0usize)];
+    let filter = Filter::from(if r["op"] == "inspect" { q } else { &r["field"]["_filter"] });
+    // A filter looks further than it reports, so long lists cannot crowd out a match.
+    let (reach, levels) = if filter.is_some() { (6000, 100) } else { (512, 40) };
+    let started = Instant::now();
+    let mut visited = 0;
+    let mut page = false;
+    let mut pending = vec![(root_el, 0usize, 0usize, false)];
     let mut nodes = vec![];
     let mut fields = vec![];
     let mut truncated = false;
-    while let Some((el, parent, depth)) = pending.pop() {
-        if nodes.len() >= 512 {
+    while let Some((el, parent, depth, in_page)) = pending.pop() {
+        if nodes.len() >= 512
+            || filter.is_some() && (visited >= reach || started.elapsed() > Duration::from_secs(6))
+        {
             truncated = true;
             break;
         }
-        if el.CurrentProcessId().unwrap_or(0) as i64 != num(r, "pid") {
+        if !allowed.contains(&(el.CurrentProcessId().unwrap_or(0) as u32)) {
             continue;
         }
+        visited += 1;
+        page |= in_page;
         let kind = role(el.CurrentControlType().map(|i| i.0).unwrap_or(0));
+        let wanted = filter.as_ref().is_none_or(|f| f.kind(kind) && f.name(&el));
+        let mut nid = parent;
+        if wanted {
         let handle = el.CurrentNativeWindowHandle().unwrap_or_default().0 as H;
         let secret = el.CurrentIsPassword().map(|x| x.as_bool()).unwrap_or(true);
         let label = if secret {
@@ -192,7 +206,7 @@ unsafe fn inspect(h: H, r: &V) -> R {
             h: rect.bottom - rect.top,
         };
         let enabled = el.CurrentIsEnabled().unwrap_or_default().as_bool();
-        let nid = nodes.len() + 1;
+        nid = nodes.len() + 1;
         let mut node = json!({"id":nid,"parent":parent,"depth":depth,"role":kind,"enabled":enabled,"bounds":bounds.json()});
         if labels {
             node["label"] = json!(label)
@@ -248,6 +262,15 @@ unsafe fn inspect(h: H, r: &V) -> R {
                         actions.push("range")
                     }
                 }
+                // Pages can hold hundreds of links, so they are listed only on request.
+                "Hyperlink" | "MenuItem"
+                    if filter.is_some()
+                        && el
+                            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                            .is_ok() =>
+                {
+                    actions.push("invoke")
+                }
                 "DataGrid" | "Table" => actions.push("read"),
                 _ => {}
             }
@@ -258,7 +281,7 @@ unsafe fn inspect(h: H, r: &V) -> R {
             {
                 actions.push("scroll_to")
             }
-            if !actions.is_empty() {
+            if !actions.is_empty() && filter.as_ref().is_none_or(|w| w.role(kind, &what)) {
                 let f = fields.len() + 1;
                 node["field"] = json!(f);
                 let mut desc = json!({"field":f,"role":what,"bounds":bounds.json(),"enabled":enabled,"actions":actions,"state":state,"handle":handle});
@@ -299,27 +322,80 @@ unsafe fn inspect(h: H, r: &V) -> R {
                 fields.push(desc)
             }
         }
-        nodes.push(node);
-        if depth >= 40 {
+        if filter.as_ref().is_none_or(|w| w.role(kind, "") || node.get("field").is_some()) {
+            nodes.push(node);
+        } else {
+            nid = parent;
+        }
+        }
+        if depth >= levels {
             truncated = true;
             continue;
         }
         let mut next = walk.GetFirstChildElement(&el);
         let start = pending.len();
         while let Ok(e) = next {
-            if pending.len() + nodes.len() >= 512 {
+            let known = if filter.is_some() { visited } else { nodes.len() };
+            if pending.len() + known >= reach {
                 truncated = true;
                 break;
             }
             next = walk.GetNextSiblingElement(&e);
-            pending.push((e, nid, depth + 1));
+            pending.push((e, nid, depth + 1, kind == "Document"));
         }
         pending[start..].reverse()
     }
     if r["op"] != "inspect" {
         return Err(err("stale_observation"));
     }
-    Ok(json!({"ok":true,"fields":fields,"tree":{"nodes":nodes,"truncated":truncated}}))
+    Ok(json!({"ok":true,"fields":fields,"tree":{"nodes":nodes,"truncated":truncated},"page":page}))
+}
+// What an inspection should report. An empty part accepts everything.
+struct Filter {
+    roles: Vec<String>,
+    name: String,
+}
+impl Filter {
+    fn from(q: &V) -> Option<Self> {
+        let roles: Vec<_> = text(q, "role")
+            .split(',')
+            .map(|r| r.trim().to_ascii_lowercase())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let name = text(q, "name_contains").to_lowercase();
+        (!roles.is_empty() || !name.is_empty()).then_some(Self { roles, name })
+    }
+    // A cheap first pass. Fields rename some roles, which role() settles later.
+    fn kind(&self, kind: &str) -> bool {
+        self.role(kind, "")
+            || kind == "Document" && self.role("", "edit")
+            || matches!(kind, "Button" | "CheckBox") && self.role("", "toggle")
+    }
+    fn role(&self, kind: &str, field: &str) -> bool {
+        self.roles.is_empty()
+            || self.roles.iter().any(|r| r.eq_ignore_ascii_case(kind) || r == field)
+    }
+    unsafe fn name(&self, el: &Element) -> bool {
+        self.name.is_empty()
+            || !el.CurrentIsPassword().is_ok_and(|x| x.as_bool())
+                && el.CurrentName().is_ok_and(|n| {
+                    n.to_string().to_lowercase().contains(&self.name)
+                })
+    }
+}
+// Browsers and other asynchronous apps apply a change shortly after the call
+// returns. Read it back until it shows, without repeating the action.
+fn shows(mut check: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if check() {
+            return true;
+        }
+        if started.elapsed() > Duration::from_millis(1200) {
+            return false;
+        }
+        sleep(30);
+    }
 }
 unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
     let native = hw != 0 && root(hw) == h && pid(hw) == pid(h) && IsWindowEnabled(hw as HWND) != 0;
@@ -339,7 +415,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                 e.GetCurrentPatternAs::<IUIAutomationGridPattern>(UIA_GridPatternId)
                     .map_err(sys)?
                     .GetItem(num(q, "row") as _, num(q, "column") as _)
-                    .map_err(sys)?
+                    .map_err(|_| err("cell_unavailable"))?
             } else {
                 e.clone()
             };
@@ -358,9 +434,12 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                 cell.CurrentName().map_err(sys)?
             };
             let s = s.to_string();
-            return Ok(
-                json!({"ok":true,"text":s.chars().take(2048).collect::<String>(),"truncated":s.chars().count()>2048}),
-            );
+            let mut v = json!({"ok":true,"text":s.chars().take(2048).collect::<String>(),"truncated":s.chars().count()>2048});
+            // Some grids count their headers as row and column zero. The name shows which cell this is.
+            if q.get("row").is_some() {
+                v["cell"] = json!(cell.CurrentName().unwrap_or_default().to_string());
+            }
+            return Ok(v);
         }
         "type" | "replace" => {
             let v = e
@@ -370,13 +449,24 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
             if v.CurrentIsReadOnly().map_err(sys)?.as_bool() || s.contains('\0') {
                 return Err(err("invalid_value"));
             }
-            if op == "type" && !v.CurrentValue().map_err(sys)?.is_empty() {
-                return Err(err("occupied_field"));
-            }
-            if native
+            let edit = native
                 && (cls == "edit" || cls.starts_with("windowsforms10.edit."))
-                && q["via"] != "uia"
-            {
+                && q["via"] != "uia";
+            let old = v.CurrentValue().map_err(sys)?.to_string();
+            if op == "type" && !old.is_empty() {
+                // Typing replaces the text only when all of it is already selected.
+                let len = old.encode_utf16().count();
+                let mut range = 0;
+                let selected = edit
+                    && len < 0xffff
+                    && SendMessageTimeoutW(hw as HWND, 0xb0, 0, 0, SMTO_ABORTIFHUNG, 1000, &mut range) != 0
+                    && range & 0xffff == 0
+                    && range >> 16 & 0xffff >= len;
+                if !selected {
+                    return Err(err("occupied_field"));
+                }
+            }
+            if edit {
                 let mut result = 0;
                 if SendMessageTimeoutW(
                     hw as HWND,
@@ -398,7 +488,9 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
             } else {
                 v.SetValue(&BSTR::from(s)).map_err(sys)?
             }
-            verified = v.CurrentValue().map_err(sys)?.to_string() == s
+            let plain = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+            let want = plain(s);
+            verified = shows(|| v.CurrentValue().is_ok_and(|now| plain(&now.to_string()) == want))
         }
         "invoke" => {
             if native && (cls == "button" || cls.starts_with("windowsforms10.button.")) {
@@ -432,7 +524,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
             if t.CurrentToggleState().map_err(sys)?.0 != want {
                 t.Toggle().map_err(sys)?
             }
-            verified = t.CurrentToggleState().map_err(sys)?.0 == want
+            verified = shows(|| t.CurrentToggleState().is_ok_and(|s| s.0 == want))
         }
         "choose" => {
             let t = e
@@ -441,7 +533,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                 )
                 .map_err(sys)?;
             t.Select().map_err(sys)?;
-            verified = t.CurrentIsSelected().map_err(sys)?.as_bool()
+            verified = shows(|| t.CurrentIsSelected().is_ok_and(|s| s.as_bool()))
         }
         "expand" | "collapse" => {
             let t = e
@@ -451,7 +543,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                 .map_err(sys)?;
             let open = op == "expand";
             if open { t.Expand() } else { t.Collapse() }.map_err(sys)?;
-            verified = t.CurrentExpandCollapseState().map_err(sys)?.0 == open as i32
+            verified = shows(|| t.CurrentExpandCollapseState().is_ok_and(|s| s.0 == open as i32))
         }
         "range" => {
             let t = e
@@ -459,7 +551,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                 .map_err(sys)?;
             let n = val()?;
             t.SetValue(n).map_err(sys)?;
-            verified = (t.CurrentValue().map_err(sys)? - n).abs() < 1e-5
+            verified = shows(|| t.CurrentValue().is_ok_and(|v| (v - n).abs() < 1e-5))
         }
         "scroll_to" => {
             let t = e
@@ -467,7 +559,7 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
                 .map_err(sys)?;
             let n = val()?;
             t.SetScrollPercent(-1., n).map_err(sys)?;
-            verified = (t.CurrentVerticalScrollPercent().map_err(sys)? - n).abs() < 0.1
+            verified = shows(|| t.CurrentVerticalScrollPercent().is_ok_and(|v| (v - n).abs() < 0.1))
         }
         _ => return Err(err("unsupported_action")),
     }

@@ -21,8 +21,11 @@ try{
     $both=Run-Tool status
     Assert-Condition ($both.windows.Count -eq 2 -and ($both.windows|Where-Object display -ne $screen.id).Count -eq 0) 'two apps share one work screen'
     $stale=Run-Tool observe --display virtual
-    Set-Content -LiteralPath (Join-Path $secondDir 'offset') -Value 'offset'
-    Start-Sleep -Milliseconds 440
+    # Twice, because one step is shorter when the main screen is scaled.
+    foreach($step in 1,2){
+        Set-Content -LiteralPath (Join-Path $secondDir 'offset') -Value 'offset'
+        Start-Sleep -Milliseconds 440
+    }
     Check-Error stale_observation click --display virtual --revision $stale.revision --x 950 --y 501
     Check-Error invalid_target observe --display primary
     $screenFrame=Run-Tool capture --display virtual --output (Join-Path $work.FullName 'overlap.png')

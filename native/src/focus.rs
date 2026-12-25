@@ -317,6 +317,65 @@ fn activate(next: H, current: H) {
         }
     }
 }
+// Some apps, browsers above all, activate themselves when an accessibility
+// action reaches them. For an in-place window, give the focus back to where the
+// user was, unless they acted meanwhile or the app opened something of its own.
+pub fn give_back(h: H, home: H, stamp: Option<u32>, before: &[H]) -> Back {
+    if home == 0 || pid(home) == pid(h) {
+        return Back::No;
+    }
+    let started = Instant::now();
+    while fg() == home {
+        if started.elapsed() > Duration::from_millis(120) {
+            return Back::No;
+        }
+        sleep(15);
+    }
+    let own = pid(h);
+    let opened: Vec<H> = windows()
+        .into_iter()
+        .filter(|w| pid(*w) == own && !before.contains(w))
+        .collect();
+    let debt = Debt { own, home, stamp, opened };
+    if !debt.opened.is_empty() {
+        return Back::Later(debt);
+    }
+    if debt.pay() { Back::Yes } else { Back::No }
+}
+pub enum Back {
+    Yes,
+    No,
+    Later(Debt),
+}
+/// Focus that a target took while opening a list or dialog of its own. Taking
+/// it back at once would close that list, so wait until it is gone.
+pub struct Debt {
+    own: u32,
+    home: H,
+    stamp: Option<u32>,
+    opened: Vec<H>,
+}
+impl Debt {
+    pub fn open(&self) -> bool {
+        self.opened.iter().any(|w| pid(*w) == self.own && visible(*w))
+    }
+    /// The user acted, or left the target, so nothing is owed any more.
+    pub fn void(&self) -> bool {
+        self.stamp.is_none() || input::stamp() != self.stamp || pid(fg()) != self.own
+    }
+    pub fn pay(&self) -> bool {
+        let home = self.home;
+        if self.void()
+            || !visible(home)
+            || unsafe { IsIconic(home as HWND) != 0 || IsHungAppWindow(home as HWND) != 0 }
+        {
+            return false;
+        }
+        activate(home, fg());
+        sleep(30);
+        fg() == home
+    }
+}
 // The user may have been in the window that just left for the work screen.
 // Their typing must not follow it there, so activate the window below, as
 // minimizing does.
@@ -380,8 +439,11 @@ impl Protection {
         unsafe {
             let p = pid(h);
             let w = h as HWND;
-            if p == 0 || IsHungAppWindow(w) != 0 {
-                return Err(err("target_unavailable"));
+            if p == 0 {
+                return Err(binding::unavailable(h, "closed"));
+            }
+            if IsHungAppWindow(w) != 0 {
+                return Err(binding::unavailable(h, "hung"));
             }
             let style = GetWindowLongW(w, GWL_EXSTYLE);
             if style as u32 & WS_EX_NOACTIVATE == 0 {

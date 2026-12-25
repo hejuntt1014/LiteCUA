@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{
     Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
 };
 static TINT: OnceLock<Vec<u8>> = OnceLock::new();
 static COLORS: OnceLock<[u32; 8]> = OnceLock::new();
@@ -101,13 +101,7 @@ pub fn tasks() {
                     Some((state, num(t, "depth").clamp(0, 3) as u8, text.take(160).collect()))
                 })
                 .collect();
-            let before = wanted_strip(&TASKS.lock().unwrap());
-            let after = wanted_strip(&rows);
             *TASKS.lock().unwrap() = rows;
-            // Grow the window by the strip instead of shrinking the screen image.
-            if after != before {
-                hud::grow(after - before);
-            }
             hud::refresh();
         }
     });
@@ -124,9 +118,27 @@ fn task_rows(r: Rect) -> Option<usize> {
     let room = (r.h - ui(28 + 5 + 120 + TASK_HEAD + 8)) / ui(TASK_ROW);
     Some(open.min(3).min(room.max(0) as usize))
 }
-fn wanted_strip(tasks: &[(u8, u8, String)]) -> i32 {
+// Height the window currently has on top of the screen image to hold the strip.
+static STRIP: AtomicI32 = AtomicI32::new(0);
+fn wanted_strip() -> i32 {
+    let tasks = TASKS.lock().unwrap();
+    if tasks.is_empty() || !question().is_empty() {
+        return 0;
+    }
     let open = tasks.iter().filter(|t| t.0 < 2).count().min(3) as i32;
-    if tasks.is_empty() { 0 } else { ui(TASK_HEAD + 8) + open * ui(TASK_ROW) }
+    ui(TASK_HEAD + 8) + open * ui(TASK_ROW)
+}
+/// Grow or shrink the window with the strip instead of squeezing the screen image. The window's
+/// own loop calls this, so a list that came before the window, or while it was zoomed or
+/// minimized, is caught up with as soon as it can be.
+pub fn fit(fresh: bool) {
+    if fresh {
+        STRIP.store(0, Ordering::Relaxed);
+    }
+    let delta = wanted_strip() - STRIP.load(Ordering::Relaxed);
+    if delta != 0 && NORMAL.lock().unwrap().is_none() {
+        STRIP.fetch_add(hud::grow(delta), Ordering::Relaxed);
+    }
 }
 fn task_strip(r: Rect) -> i32 {
     task_rows(r).map_or(0, |rows| ui(TASK_HEAD + 8) + rows as i32 * ui(TASK_ROW))
@@ -319,7 +331,8 @@ pub unsafe fn message(h: HWND, m: u32, w: usize, l: isize, watch: bool) -> Optio
                 unit(r.x),
                 unit(r.y),
                 unit(r.w),
-                unit(r.h)
+                // Without the strip: the next window adds its own.
+                unit((r.h - STRIP.load(Ordering::Relaxed)).max(ui(208)))
             );
             Some(0)
         }
@@ -346,7 +359,7 @@ pub unsafe fn message(h: HWND, m: u32, w: usize, l: isize, watch: bool) -> Optio
                         let a = display::screens().into_iter().find(|s| s.primary)?.area;
                         *normal = Some(r);
                         let width = (a.w * 62 / 100).max(r.w);
-                        let height = (width * 9 / 16 + ui(32)).min(a.h * 88 / 100);
+                        let height = (width * 9 / 16 + ui(32) + wanted_strip()).min(a.h * 88 / 100);
                         Rect {
                             x: a.x + (a.w - width) / 2,
                             y: a.y + (a.h - height) / 2,

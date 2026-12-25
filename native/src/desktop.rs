@@ -28,7 +28,7 @@ pub fn class(h: H) -> String {
         string(&buf)
     }
 }
-pub fn app(p: u32) -> String {
+fn image(p: u32) -> String {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p);
         if h.is_null() {
@@ -36,15 +36,66 @@ pub fn app(p: u32) -> String {
         }
         let mut b = [0; 1024];
         let mut n = b.len() as u32;
-        QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n);
+        let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n);
         CloseHandle(h);
-        string(&b)
-            .rsplit('\\')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(".exe")
-            .into()
+        if ok == 0 { String::new() } else { string(&b) }
     }
+}
+pub fn app(p: u32) -> String {
+    let path = image(p);
+    let name = path.rsplit('\\').next().unwrap_or_default();
+    bare(name).into()
+}
+fn bare(name: &str) -> &str {
+    match name.len().checked_sub(4).and_then(|i| name.split_at_checked(i)) {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case(".exe") => stem,
+        _ => name,
+    }
+}
+// The app content inside a UWP frame window, or the window itself.
+pub fn content(h: H) -> H {
+    if class(h) != "ApplicationFrameWindow" {
+        return h;
+    }
+    let core = unsafe {
+        FindWindowExW(
+            h as HWND,
+            null_mut(),
+            wide("Windows.UI.Core.CoreWindow").as_ptr(),
+            null(),
+        ) as H
+    };
+    if core != 0 && hosted_content(h, core) { core } else { h }
+}
+// Every process that owns part of the window h.
+pub fn family(h: H) -> Vec<u32> {
+    let (frame, inner) = (pid(h), pid(content(h)));
+    if inner == frame { vec![frame] } else { vec![frame, inner] }
+}
+// A UWP frame window belongs to the system frame host while its content
+// window belongs to the app process. Accept only that content window.
+fn hosted_content(h: H, w: H) -> bool {
+    let host = {
+        let mut s = [0; 1024];
+        unsafe { GetSystemDirectoryW(s.as_mut_ptr(), 1024) };
+        format!("{}\\ApplicationFrameHost.exe", string(&s))
+    };
+    if !image(pid(h)).eq_ignore_ascii_case(&host) {
+        return false;
+    }
+    let mut c = w;
+    while c != 0 && c != h {
+        if class(c) == "Windows.UI.Core.CoreWindow" {
+            return true;
+        }
+        c = unsafe { GetAncestor(c as HWND, GA_PARENT) as H };
+    }
+    false
+}
+// Whether input at w reaches the bound top-level window h, not a window
+// another process embedded in it.
+pub fn belongs(h: H, w: H) -> bool {
+    w != 0 && root(w) == h && (pid(w) == pid(h) || hosted_content(h, w))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
@@ -178,7 +229,7 @@ pub fn windows() -> Vec<H> {
 pub fn info(h: H, titles: bool, managed: bool) -> V {
     unsafe {
         let p = pid(h);
-        let mut j = json!({"window":h,"pid":p,"app":app(p),"foreground":fg()==h,"enabled":IsWindowEnabled(h as HWND)!=0,
+        let mut j = json!({"window":h,"pid":p,"app":app(pid(content(h))),"foreground":fg()==h,"enabled":IsWindowEnabled(h as HWND)!=0,
  "owner_window":GetWindow(h as HWND,GW_OWNER) as H,"managed":managed,"minimized":IsIconic(h as HWND)!=0,"maximized":IsZoomed(h as HWND)!=0,
  "bounds":rect(h).json(),"client":client(h).json(),"display":display::at(h),"dpi":GetDpiForWindow(h as HWND)});
         if titles {
@@ -188,11 +239,10 @@ pub fn info(h: H, titles: bool, managed: bool) -> V {
     }
 }
 pub fn list(q: &V) -> V {
-    let filter = text(q, "app").to_lowercase();
-    let filter = filter.trim_end_matches(".exe");
+    let filter = bare(text(q, "app"));
     let rows: Vec<_> = windows()
         .into_iter()
-        .filter(|&h| filter.is_empty() || app(pid(h)).eq_ignore_ascii_case(filter))
+        .filter(|&h| filter.is_empty() || family(h).iter().any(|&p| app(p).eq_ignore_ascii_case(filter)))
         .map(|h| info(h, flag(q, "titles"), false))
         .collect();
     json!({"ok":true,"windows":rows})
@@ -211,33 +261,297 @@ pub fn raise(h: H) {
     }
 }
 pub fn present(h: H) {
-    unsafe {
-        let b = client(h);
-        let center = (b.x + b.w / 2, b.y + b.h / 2);
-        if root(input::hit(center)) == h {
+    let b = client(h);
+    present_at(h, (b.x + b.w / 2, b.y + b.h / 2));
+    // Another window may cover only an edge.
+    let mut above = h as HWND;
+    for _ in 0..512 {
+        above = unsafe { GetWindow(above, GW_HWNDPREV) };
+        if above.is_null() {
             return;
         }
-        raise(h);
-        sleep(25);
-        if root(input::hit(center)) != h
-            && GetWindowLongW(h as HWND, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
-        {
-            for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
-                SetWindowPos(
-                    h as HWND,
-                    z,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_ASYNCWINDOWPOS
-                        | SWP_NOACTIVATE
-                        | SWP_NOMOVE
-                        | SWP_NOSIZE
-                        | SWP_NOOWNERZORDER,
-                );
+        let w = above as H;
+        if !visible(w) || topmost(w) {
+            continue;
+        }
+        let r = rect(w);
+        let (left, right) = (r.x.max(b.x), (r.x + r.w).min(b.x + b.w));
+        let (top, bottom) = (r.y.max(b.y), (r.y + r.h).min(b.y + b.h));
+        if left < right && top < bottom && !present_at(h, ((left + right) / 2, (top + bottom) / 2)) {
+            return;
+        }
+    }
+}
+fn topmost(h: H) -> bool {
+    unsafe { GetWindowLongW(h as HWND, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+// Raise h without activating it until it owns the pixel at p. Only another
+// ordinary top-level window can be stacked below h: an owned window of h, a
+// topmost window or a hole in h itself still leaves the point covered.
+// The z-order change is asynchronous, so poll for slow applications.
+pub fn present_at(h: H, p: input::Pt) -> bool {
+    let owns = || root(input::hit(p)) == h;
+    let blocked = || {
+        let w = root(input::hit(p));
+        w != 0
+            && w != h
+            && unsafe { GetAncestor(w as HWND, GA_ROOTOWNER) as H } != h
+            && !topmost(w)
+    };
+    let settle = |limit: u64| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(limit) {
+            if owns() {
+                return true;
             }
-            sleep(55);
+            sleep(25);
+        }
+        owns()
+    };
+    if owns() {
+        return true;
+    }
+    if !blocked() {
+        return false;
+    }
+    raise(h);
+    if settle(600) {
+        return true;
+    }
+    // HWND_TOP can succeed without changing the order behind the foreground window.
+    if topmost(h) || !blocked() {
+        return owns();
+    }
+    for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+        unsafe {
+            SetWindowPos(
+                h as HWND,
+                z,
+                0,
+                0,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+    settle(1500)
+}
+// Bring an in-place window forward without activating it.
+pub fn show(h: H) {
+    if unsafe { IsIconic(h as HWND) } != 0 {
+        unsafe { ShowWindowAsync(h as HWND, SW_SHOWNOACTIVATE) };
+        for _ in 0..20 {
+            sleep(50);
+            if unsafe { IsIconic(h as HWND) } == 0 && client(h).valid() {
+                break;
+            }
+        }
+        sleep(200);
+    }
+    present(h);
+}
+// Where a window came from, kept on the window itself. If the worker dies,
+// the next one can still return the window. It disappears with the window.
+fn origin_key(i: usize) -> Vec<u16> {
+    wide(&format!("LiteCUA.Origin.{i}"))
+}
+fn origin_pack(a: i32, b: i32) -> isize {
+    ((a as u32 as u64) << 32 | b as u32 as u64) as isize
+}
+// Windows translates positions for a window that does not follow the monitor's
+// scale, and gets it wrong across monitors. Use the window's own coordinates.
+fn as_window<T>(h: H, f: impl FnOnce() -> T) -> T {
+    unsafe {
+        let old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(h as HWND));
+        let v = f();
+        if !old.is_null() {
+            SetThreadDpiAwarenessContext(old);
+        }
+        v
+    }
+}
+fn placement(h: H) -> Option<WINDOWPLACEMENT> {
+    let mut p = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    (as_window(h, || unsafe { GetWindowPlacement(h as HWND, &mut p) }) != 0).then_some(p)
+}
+fn origin_save(h: H, r: Rect, p: &WINDOWPLACEMENT, own: Rect) {
+    let n = p.rcNormalPosition;
+    let values = [
+        origin_pack(r.x, r.y),
+        origin_pack(r.w, r.h),
+        origin_pack(n.left, n.top),
+        origin_pack(n.right, n.bottom),
+        origin_pack(own.x, own.y),
+        origin_pack(own.w, own.h),
+        // Written last and never zero, so it also marks a complete record.
+        1 << 40 | (p.flags as isize & 0xff) << 8 | (p.showCmd as isize & 0xff),
+    ];
+    for (i, v) in values.into_iter().enumerate() {
+        unsafe { SetPropW(h as HWND, origin_key(i).as_ptr(), v as HANDLE) };
+    }
+}
+fn origin_load(h: H) -> Option<(Rect, WINDOWPLACEMENT, Rect)> {
+    let get = |i| unsafe { GetPropW(h as HWND, origin_key(i).as_ptr()) as isize };
+    let state = get(6);
+    if state >> 40 != 1 {
+        return None;
+    }
+    let split = |v: isize| ((v as u64 >> 32) as i32, v as i32);
+    let ((x, y), (w, height)) = (split(get(0)), split(get(1)));
+    let ((left, top), (right, bottom)) = (split(get(2)), split(get(3)));
+    let r = Rect { x, y, w, h: height };
+    let ((x, y), (w, height)) = (split(get(4)), split(get(5)));
+    let own = Rect { x, y, w, h: height };
+    let p = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        flags: (state >> 8 & 0xff) as u32,
+        showCmd: (state & 0xff) as u32,
+        rcNormalPosition: RECT { left, top, right, bottom },
+        ..Default::default()
+    };
+    (r.valid() && own.valid()).then_some((r, p, own))
+}
+fn origin_clear(h: H) {
+    for i in (0..7).rev() {
+        unsafe { RemovePropW(h as HWND, origin_key(i).as_ptr()) };
+    }
+}
+/// Return windows left on the work screen by a worker that died.
+/// Call only while no other worker is running.
+pub fn recover() -> usize {
+    let mut count = 0;
+    for h in windows() {
+        if let Some((r, p, own)) = origin_load(h) {
+            if unsafe { IsHungAppWindow(h as HWND) } == 0 {
+                put_back(h, r, &p, own);
+                origin_clear(h);
+                count += 1;
+            }
+        }
+    }
+    count
+}
+fn put_back(h: H, r: Rect, placement: &WINDOWPLACEMENT, own: Rect) {
+    unsafe {
+        let w = h as HWND;
+        let mut state = *placement;
+        state.flags |= WPF_ASYNCWINDOWPLACEMENT;
+        if state.showCmd != SW_SHOWNORMAL as u32 || IsIconic(w) != 0 || IsZoomed(w) != 0 {
+            if matches!(state.showCmd, 2 | 6 | 7) {
+                state.showCmd = SW_SHOWMINNOACTIVE as u32
+            }
+            // Arriving on a monitor with another scale rescales the restored size too.
+            for _ in 0..3 {
+                as_window(h, || SetWindowPlacement(w, &state));
+                sleep(180);
+                let normal = |p: &WINDOWPLACEMENT| Rect::from(p.rcNormalPosition);
+                if self::placement(h).is_none_or(|p| normal(&p) == normal(&state)) {
+                    break;
+                }
+            }
+            return;
+        }
+        // Crossing monitors makes Windows rescale the window once it arrives, so
+        // the first position may not hold. Repeat until it does.
+        for attempt in 0..6 {
+            if attempt == 3 {
+                state.showCmd = SW_SHOWNOACTIVATE as u32;
+                as_window(h, || SetWindowPlacement(w, &state));
+                sleep(120);
+                if rect(h) == r {
+                    break;
+                }
+            }
+            as_window(h, || {
+                SetWindowPos(
+                    w,
+                    null_mut(),
+                    own.x,
+                    own.y,
+                    own.w,
+                    own.h,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
+                )
+            });
+            sleep(85);
+            if rect(h) == r {
+                sleep(60);
+                if rect(h) == r {
+                    break;
+                }
+            }
+        }
+    }
+}
+struct Spot {
+    h: H,
+    pid: u32,
+    placement: WINDOWPLACEMENT,
+    r: Rect,
+    own: Rect,
+}
+/// Windows remembers window positions for each set of monitors. Attaching or
+/// removing the work screen can therefore move the user's windows back to where
+/// they once were, or open minimized ones. Undo exactly those moves.
+pub struct Scene {
+    spots: Vec<Spot>,
+    until: Instant,
+}
+impl Scene {
+    pub fn take() -> Self {
+        let me = std::process::id();
+        let spots = windows()
+            .into_iter()
+            .filter(|&h| pid(h) != me)
+            .filter_map(|h| {
+                Some(Spot { h, pid: pid(h), placement: placement(h)?, r: rect(h), own: logical(h, true) })
+            })
+            .collect();
+        Self { spots, until: Instant::now() + Duration::from_secs(3) }
+    }
+    pub fn over(&self) -> bool {
+        Instant::now() > self.until
+    }
+    // `all` also undoes moves within the user's screen. Use it only right after
+    // the monitors changed, before the user can have moved anything.
+    pub fn tidy(&self, screen: Option<&display::Screen>, targets: &HashMap<H, Target>, all: bool) {
+        if unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } < 0 {
+            return;
+        }
+        let started = Instant::now();
+        for s in &self.spots {
+            if pid(s.h) != s.pid || targets.contains_key(&s.h) || !visible(s.h) {
+                continue;
+            }
+            let iconic = unsafe { IsIconic(s.h as HWND) } != 0;
+            let hidden = matches!(s.placement.showCmd, 2 | 6 | 7);
+            let opened = hidden && !iconic && fg() != s.h;
+            let taken = !iconic
+                && screen.is_some_and(|w| display::at(s.h) == w.name && !s.r.inside(w.b));
+            let moved = all
+                && hidden == iconic
+                && placement(s.h).is_some_and(|p| {
+                    rect(s.h) != s.r
+                        || Rect::from(p.rcNormalPosition) != Rect::from(s.placement.rcNormalPosition)
+                });
+            if (opened || taken || moved) && unsafe { IsHungAppWindow(s.h as HWND) } == 0 {
+                put_back(s.h, s.r, &s.placement, s.own);
+            }
+            if started.elapsed() > Duration::from_secs(2) {
+                return;
+            }
+        }
+    }
+    // Where the user had a window before the monitors changed.
+    pub fn origin(&self, t: &mut Target) {
+        if let Some(s) = self.spots.iter().find(|s| s.h == t.h && s.pid == t.pid) {
+            t.original = s.r;
+            t.placement = s.placement;
+            t.own = s.own;
         }
     }
 }
@@ -248,6 +562,7 @@ pub struct Target {
     pub pid: u32,
     pub original: Rect,
     pub placement: WINDOWPLACEMENT,
+    own: Rect,
     pub moved: bool,
 }
 impl Target {
@@ -266,11 +581,7 @@ impl Target {
             {
                 return Err(err("invalid_target"));
             }
-            let mut placement = WINDOWPLACEMENT::default();
-            placement.length = std::mem::size_of_val(&placement) as u32;
-            if GetWindowPlacement(h as HWND, &mut placement) == 0 {
-                return Err(err("invalid_target"));
-            }
+            let placement = placement(h).ok_or_else(|| err("invalid_target"))?;
             let owner = binding::owner(p)?;
             let tag = binding::Tag::bind(h)?;
             if pid(h) != p {
@@ -283,6 +594,7 @@ impl Target {
                 pid: p,
                 original: rect(h),
                 placement,
+                own: logical(h, true),
                 moved: false,
             })
         }
@@ -295,13 +607,31 @@ impl Target {
             if !self.live() {
                 return Err(err("target_changed"));
             }
+            if !self.moved {
+                origin_save(self.h, self.original, &self.placement, self.own);
+            }
             self.moved = true;
             let h = self.h as HWND;
             if IsIconic(h) != 0 || IsZoomed(h) != 0 {
                 ShowWindowAsync(h, SW_SHOWNOACTIVATE);
                 sleep(160)
             }
-            let r = rect(self.h);
+            let mut r = rect(self.h);
+            // Most apps resize themselves on a monitor with another scale, and some
+            // keep their pixels. Let the app do so at its full size, then trim.
+            if !fit && display::dpi(r) != display::dpi(b) {
+                SetWindowPos(
+                    h,
+                    HWND_TOP,
+                    b.x + 20,
+                    b.y + 20,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+                );
+                sleep(320);
+                r = rect(self.h);
+            }
             let (w, height) = if fit {
                 (b.w, b.h)
             } else {
@@ -350,42 +680,18 @@ impl Target {
         }
     }
     pub fn restore(&mut self) {
-        unsafe {
+        {
             if !self.moved || !self.live() {
                 return;
             }
-            let h = self.h as HWND;
-            let r = self.original;
-            if self.placement.showCmd != SW_SHOWNORMAL as u32
-                || IsIconic(h) != 0
-                || IsZoomed(h) != 0
-            {
-                let mut state = self.placement;
-                state.flags |= WPF_ASYNCWINDOWPLACEMENT;
-                if matches!(state.showCmd, 2 | 6 | 7) {
-                    state.showCmd = SW_SHOWMINNOACTIVE as u32
-                }
-                SetWindowPlacement(h, &state);
-                sleep(180);
-            } else {
-                for _ in 0..2 {
-                    SetWindowPos(
-                        h,
-                        null_mut(),
-                        r.x,
-                        r.y,
-                        r.w,
-                        r.h,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
-                    );
-                    sleep(85);
-                    if rect(self.h) == r {
-                        break;
-                    }
-                }
-            }
-            self.moved = false;
+            put_back(self.h, self.original, &self.placement, self.own);
+            self.settled();
         }
+    }
+    /// The window is on the user's screen again, for good.
+    pub fn settled(&mut self) {
+        self.moved = false;
+        origin_clear(self.h);
     }
 }
 impl Drop for Target {
@@ -413,6 +719,51 @@ pub fn logical(h: H, full: bool) -> Rect {
         area
     }
 }
+/// Signals a host draws over the person's screens (a glow, a banner). They stay visible to
+/// screen recorders, and step out of the picture only while we take one for the agent.
+/// A window opts in with this property and answers the message of the same name.
+struct Overlays(Vec<HWND>, u32);
+impl Overlays {
+    fn part(area: Rect) -> Self {
+        struct Search(Vec<HWND>, Rect, Vec<u16>);
+        unsafe extern "system" fn each(h: HWND, l: LPARAM) -> i32 {
+            let s = &mut *(l as *mut Search);
+            let r = rect(h as H);
+            let apart = r.x >= s.1.x + s.1.w
+                || r.y >= s.1.y + s.1.h
+                || r.x + r.w <= s.1.x
+                || r.y + r.h <= s.1.y;
+            if IsWindowVisible(h) != 0 && !apart && !GetPropW(h, s.2.as_ptr()).is_null() {
+                s.0.push(h);
+            }
+            1
+        }
+        let mut s = Search(vec![], area, wide("LiteCUA.Overlay"));
+        unsafe {
+            EnumWindows(Some(each), &mut s as *mut _ as LPARAM);
+            let message = if s.0.is_empty() { 0 } else { RegisterWindowMessageW(s.2.as_ptr()) };
+            let hidden = Self(s.0, message);
+            if hidden.tell(1) {
+                // The compositor drops them from its next frame.
+                for _ in 0..2 {
+                    windows_sys::Win32::Graphics::Dwm::DwmFlush();
+                }
+            }
+            hidden
+        }
+    }
+    fn tell(&self, away: usize) -> bool {
+        // A host too busy to answer costs one short wait; it is then simply in the picture.
+        self.0.iter().take_while(|h| unsafe {
+            SendMessageTimeoutW(**h, self.1, away, 0, SMTO_ABORTIFHUNG, 300, null_mut()) != 0
+        }).count() > 0
+    }
+}
+impl Drop for Overlays {
+    fn drop(&mut self) {
+        self.tell(0);
+    }
+}
 impl Image {
     pub fn resize(self, size: Rect) -> R<Self> {
         if !size.valid() {
@@ -434,6 +785,53 @@ impl Image {
             h: size.h,
             data,
         })
+    }
+    /// A smaller copy that averages the pixels it merges, so text stays legible.
+    pub fn shrink(&self, w: i32, h: i32) -> Self {
+        // Each output pixel covers a span of input pixels, weighted at both ends.
+        let spans = |from: i32, to: i32| -> Vec<(usize, Vec<u32>)> {
+            let step = from as f64 / to as f64;
+            (0..to)
+                .map(|i| {
+                    let (a, b) = (i as f64 * step, ((i + 1) as f64 * step).min(from as f64));
+                    let first = a as usize;
+                    let last = (b.ceil() as usize).clamp(first + 1, from as usize);
+                    let part = |p: usize| (b.min(p as f64 + 1.) - a.max(p as f64)).max(0.);
+                    (
+                        first,
+                        (first..last)
+                            .map(|p| (part(p) / step * 256.).round() as u32)
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        let (columns, rows) = (spans(self.w, w), spans(self.h, h));
+        let stride = self.w as usize * 4;
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        let mut sums = vec![[0u32; 3]; self.w as usize];
+        for (top, weights) in &rows {
+            sums.fill([0; 3]);
+            for (y, weight) in weights.iter().enumerate() {
+                let line = &self.data[(top + y) * stride..][..stride];
+                for (sum, p) in sums.iter_mut().zip(line.chunks_exact(4)) {
+                    for c in 0..3 {
+                        sum[c] += p[c] as u32 * weight;
+                    }
+                }
+            }
+            for (left, weights) in &columns {
+                let mut pixel = [0u32; 3];
+                for (sum, weight) in sums[*left..].iter().zip(weights) {
+                    for c in 0..3 {
+                        pixel[c] += sum[c] * weight;
+                    }
+                }
+                data.extend(pixel.map(|v| ((v + 32768) >> 16).min(255) as u8));
+                data.push(255);
+            }
+        }
+        Self { w, h, data }
     }
     pub fn pixels(h: H, b: Rect) -> R<Self> {
         Self::take(h, b, false)
@@ -462,6 +860,7 @@ impl Image {
             if !bm.is_null() && !dc.is_null() {
                 let old = SelectObject(dc, bm);
                 let ok = if h == 0 {
+                    let _overlays = Overlays::part(b);
                     BitBlt(dc, 0, 0, b.w, b.h, src, b.x, b.y, SRCCOPY | CAPTUREBLT)
                 } else {
                     PrintWindow(h as HWND, dc, if full { 2 } else { 3 })
@@ -499,7 +898,9 @@ impl Image {
         let mut out = vec![];
         let mut enc = png::Encoder::new(&mut out, r.w as _, r.h as _);
         enc.set_color(png::ColorType::Rgb);
-        enc.set_compression(png::Compression::Fast);
+        enc.set_compression(png::Compression::Balanced);
+        // One fixed filter is quicker than trying them all, and suits flat interfaces.
+        enc.set_filter(png::Filter::Up);
         enc.write_header()
             .map_err(sys)?
             .write_image_data(&rgb)

@@ -16,6 +16,38 @@ fn reply(id: V, v: V) {
 fn error(id: V, code: i32, msg: &str) {
     emit(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg}}))
 }
+// Set by the worker when the user stops it. TOLD records that the agent knows,
+// so it cannot reopen the desktop without having seen that.
+static NOTICE: std::sync::OnceLock<Stop> = std::sync::OnceLock::new();
+static TOLD: AtomicBool = AtomicBool::new(false);
+struct Stop(ipc::Handle);
+unsafe impl Send for Stop {}
+unsafe impl Sync for Stop {}
+fn user_stopped() -> bool {
+    NOTICE.get().is_some_and(|n| n.0.done())
+}
+fn tell() -> V {
+    TOLD.store(true, Ordering::Release);
+    err("stopped_by_user")
+}
+fn argument(why: String) -> V {
+    let mut e = err("invalid_argument");
+    e["message"] = json!(why);
+    e
+}
+// Some clients write whole numbers as 12.0.
+fn whole(v: &mut V) {
+    match v {
+        V::Array(a) => a.iter_mut().for_each(whole),
+        V::Object(o) => o.values_mut().for_each(whole),
+        V::Number(n) if !n.is_i64() => {
+            if let Some(f) = n.as_f64().filter(|f| f.fract() == 0. && f.abs() < 9e15) {
+                *v = json!(f as i64)
+            }
+        }
+        _ => {}
+    }
+}
 #[derive(Clone)]
 struct Client {
     session: String,
@@ -37,8 +69,14 @@ impl Client {
                 q["pad-assist"] = json!(true)
             }
         }
-        let v = ipc::send(q)?;
-        if v["ok"] == false { Err(v) } else { Ok(v) }
+        let r = ipc::send(q).and_then(|v| if v["ok"] == false { Err(v) } else { Ok(v) });
+        r.map_err(|e| {
+            let ended = matches!(
+                text(&e, "code"),
+                "not_started" | "session_ended" | "transport_lost" | "worker_draining"
+            );
+            if ended && user_stopped() || e["code"] == "stopped_by_user" { tell() } else { e }
+        })
     }
     fn call(&mut self, name: &str, mut q: V) -> R {
         if self.monitor && !matches!(name, "task" | "capture" | "status" | "windows") {
@@ -54,6 +92,18 @@ impl Client {
         if q.is_null() {
             q = json!({})
         }
+        whole(&mut q);
+        if user_stopped() {
+            match name {
+                "windows" | "status" | "finish" => {}
+                "start" if TOLD.swap(false, Ordering::AcqRel) => {
+                    if let Some(n) = NOTICE.get() {
+                        n.0.reset()
+                    }
+                }
+                _ => return Err(tell()),
+            }
+        }
         let obj = q.as_object().ok_or_else(|| err("invalid_argument"))?;
         let props = &spec["inputSchema"]["properties"];
         for (k, v) in obj {
@@ -67,16 +117,17 @@ impl Client {
                     _ => false,
                 }
             {
-                return Err(err("invalid_argument"));
+                return Err(argument(match text(p, "type") {
+                    "" => format!("{name} has no argument named {k}."),
+                    kind => format!("{k} must be of type {kind}."),
+                }));
             }
         }
-        if spec["inputSchema"]["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| obj.get(v.as_str().unwrap()).is_none())
-        {
-            return Err(err("invalid_argument"));
+        for key in spec["inputSchema"]["required"].as_array().unwrap() {
+            let key = key.as_str().unwrap();
+            if obj.get(key).is_none() {
+                return Err(argument(format!("{name} needs {key}.")));
+            }
         }
         let policy = if cfg!(feature = "hermes") {
             env::var("LITE_CONTROL_MODE").unwrap_or_default()
@@ -146,7 +197,11 @@ impl Client {
                     q["display"] = json!("virtual")
                 }
                 self.send(if work { "move" } else { "attach" }, q.clone())?;
-                q = json!({"window":q["window"]});
+                let mut shot = json!({"window":q["window"]});
+                if let Some(side) = q.get("max_side") {
+                    shot["max_side"] = side.clone();
+                }
+                q = shot;
                 "capture".to_string()
             }
             "act" => {
@@ -232,6 +287,7 @@ pub fn run() {
     let session = format!("mcp-{}", id());
     #[cfg(feature = "hermes")]
     let session = env::var("LITE_CONTROL_SESSION").unwrap_or(session);
+    let _ = NOTICE.set(Stop(ipc::stop_notice(&session)));
     let (tx, rx) = mpsc::sync_channel::<(V, V, Arc<AtomicBool>)>(32);
     let pending = Arc::new(Mutex::new(HashMap::<String, Arc<AtomicBool>>::new()));
     let map = pending.clone();
@@ -285,7 +341,20 @@ pub fn run() {
         }
     });
     let mut init = false;
-    for raw in io::stdin().lock().lines().map_while(Result::ok) {
+    let mut stdin = io::stdin().lock();
+    loop {
+        // One damaged line must not end the connection.
+        let mut raw = vec![];
+        if !stdin.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
+            break;
+        }
+        let Ok(raw) = String::from_utf8(raw) else {
+            error(V::Null, -32700, "The message is not UTF-8");
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
         if raw.len() > 131072 {
             error(V::Null, -32600, "Message too large");
             continue;

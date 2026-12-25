@@ -52,6 +52,33 @@ unsafe fn screen(m: HMONITOR) -> Screen {
 pub fn at(h: H) -> String {
     unsafe { screen(MonitorFromWindow(h as HWND, MONITOR_DEFAULTTONEAREST)).name }
 }
+pub fn dpi(r: Rect) -> u32 {
+    let (mut x, mut y) = (96, 96);
+    let p = POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+    unsafe { GetDpiForMonitor(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    x
+}
+// Someone else's window is on the work screen. The host application's own notices
+// follow the pointer there and must not keep the screen from opening or closing.
+#[cfg(not(litedisplay))]
+fn occupies(h: H) -> bool {
+    let shown = unsafe { IsIconic(h as HWND) == 0 };
+    let host = env::var("LITE_CONTROL_PARENT").ok().and_then(|p| p.parse().ok());
+    shown && !title(h).is_empty() && host != Some(pid(h))
+}
+/// Turn off a work screen whose worker died, if nothing of the user's is on it.
+#[cfg(not(litedisplay))]
+pub fn sweep() {
+    let Some(id) = registration() else { return };
+    let Some(name) = query(2).unwrap_or_default().0.iter().find(|p| ours(p, &id)).map(gdi) else {
+        return;
+    };
+    if !windows().iter().any(|&h| at(h) == name && occupies(h)) {
+        let _ = close();
+    }
+}
+#[cfg(litedisplay)]
+pub fn sweep() {}
 pub fn screens() -> Vec<Screen> {
     unsafe {
         unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> i32 {
@@ -441,11 +468,7 @@ pub fn open() -> R<Screen> {
                     continue;
                 }
                 if existed
-                    && windows().iter().any(|&h| {
-                        at(h) == s.name
-                            && unsafe { IsIconic(h as HWND) == 0 }
-                            && !title(h).is_empty()
-                    })
+                    && windows().iter().any(|&h| at(h) == s.name && occupies(h))
                 {
                     return Err(err("display_busy"));
                 }

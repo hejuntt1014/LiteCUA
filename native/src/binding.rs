@@ -81,11 +81,41 @@ pub fn owner(p: u32) -> R<ipc::Handle> {
     }
 }
 pub fn enabled(h: H) -> bool {
+    blocked(h).is_none()
+}
+// Why a window cannot take input right now.
+fn blocked(h: H) -> Option<&'static str> {
+    let w = h as HWND;
     unsafe {
-        IsWindowEnabled(h as HWND) != 0
-            && IsWindowVisible(h as HWND) != 0
-            && IsIconic(h as HWND) == 0
+        if IsWindow(w) == 0 {
+            Some("closed")
+        } else if IsWindowEnabled(w) == 0 {
+            Some("disabled")
+        } else if IsWindowVisible(w) == 0 {
+            Some("hidden")
+        } else if IsIconic(w) != 0 {
+            Some("minimized")
+        } else {
+            None
+        }
     }
+}
+pub fn available(h: H) -> R<()> {
+    blocked(h).map_or(Ok(()), |reason| Err(unavailable(h, reason)))
+}
+pub fn unavailable(h: H, reason: &str) -> V {
+    let mut e = err("target_unavailable");
+    e["reason"] = json!(reason);
+    e["unavailable_window"] = json!(h);
+    e["message"] = json!(match reason {
+        "closed" => "The window or control has closed. List the windows again.",
+        "disabled" => "The window or control is disabled. Check windows for a dialog that blocks it, or finish the step that enables it.",
+        "hidden" => "The window or control is hidden. Observe again, and check windows if it does not return.",
+        "minimized" => "The window is minimized. Move it with placement=work, or call use_window with placement=here and raise=true if the user agrees.",
+        "hung" => "The application is not responding. Wait for it to recover, then observe again.",
+        _ => "Windows did not report the input state of this application. Observe again and retry once.",
+    });
+    e
 }
 pub fn gui(h: H) -> R<GUITHREADINFO> {
     unsafe {
@@ -94,8 +124,19 @@ pub fn gui(h: H) -> R<GUITHREADINFO> {
             cbSize: size_of::<GUITHREADINFO>() as _,
             ..Default::default()
         };
-        if tid == 0 || GetGUIThreadInfo(tid, &mut i) == 0 {
-            return Err(err("target_unavailable"));
+        // Windows reports a console window under its client thread, which has no
+        // input queue. The window takes posted input directly.
+        if tid != 0 && class(h) == "ConsoleWindowClass" {
+            return Ok(i);
+        }
+        if tid == 0 {
+            return Err(unavailable(h, "closed"));
+        }
+        if GetGUIThreadInfo(tid, &mut i) == 0 {
+            let code = std::io::Error::last_os_error().raw_os_error();
+            let mut e = unavailable(h, "state_unreadable");
+            e["os_error"] = json!(code);
+            return Err(e);
         }
         Ok(i)
     }
@@ -130,7 +171,7 @@ impl Seat {
             || !enabled(self.window)
             || !enabled(self.child)
             || root(self.child) != self.window
-            || pid(self.child) != pid(self.window)
+            || !belongs(self.window, self.child)
             || client(self.window) != self.client
             || client(self.child) != self.child_rect
             || unsafe { GetDpiForWindow(self.window as HWND) } != self.dpi

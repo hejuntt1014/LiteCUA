@@ -127,7 +127,9 @@ impl Routes {
                     return None;
                 }
                 let handle = num(f, "handle") as H;
-                if handle != child && !(handle == 0 && child == h) {
+                if handle != child
+                    && !(handle == 0 && (child == h || input::pointer_surface(child)))
+                {
                     return None;
                 }
                 let how = match text(f, "role") {
@@ -164,6 +166,22 @@ impl Routes {
             _ => return None,
         };
         Some((f.clone(), op))
+    }
+    /// The control at a point of a composition surface, which ignores posted input.
+    pub fn surface(h: H, at: Pt) -> Option<(V, &'static str)> {
+        let all = probe::query(h, "inspect", &V::Null, &V::Null, 4000).ok()?;
+        let b = client(h);
+        let f = all["fields"]
+            .as_array()?
+            .iter()
+            .filter(|f| f["enabled"] == true && bounds(f, b).contains(at.0, at.1))
+            .min_by_key(|f| {
+                let r = bounds(f, b);
+                r.w as i64 * r.h as i64
+            })?;
+        let has = |a: &str| f["actions"].as_array().is_some_and(|v| v.iter().any(|x| x == a));
+        let how = ["toggle", "invoke", "choose"].into_iter().find(|a| has(a))?;
+        Some((f.clone(), how))
     }
 }
 pub fn bounds(field: &V, client: Rect) -> Rect {
