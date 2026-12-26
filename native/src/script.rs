@@ -2,7 +2,10 @@
 //! or modules. It can only ask this side for an action, which goes through the same
 //! checks as any other request.
 use super::*;
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 const INPUTS: usize = 200;
 const TEXT: usize = 8192;
@@ -76,6 +79,7 @@ struct Host<'a> {
     options: V,
     size: (i64, i64),
     until: Instant,
+    cancel: &'a AtomicBool,
     inputs: usize,
     steps: std::collections::VecDeque<V>,
     printed: String,
@@ -108,6 +112,10 @@ impl Host<'_> {
         if let Some(e) = &self.over {
             return Err(e.clone());
         }
+        if self.cancel.load(Ordering::Acquire) {
+            self.over = Some(err("task_cancelled"));
+            return Err(err("task_cancelled"));
+        }
         if self.left() == 0 {
             self.over = Some(err("script_timeout"));
             return Err(err("script_timeout"));
@@ -124,7 +132,11 @@ impl Host<'_> {
                 Ok(json!({"ok":true}))
             }
             "sleep" => {
-                sleep((num(call, "ms").max(0) as u64).min(5000).min(self.left()));
+                let mut ms = (num(call, "ms").max(0) as u64).min(5000).min(self.left());
+                while ms > 0 && !self.cancel.load(Ordering::Acquire) {
+                    sleep(ms.min(50));
+                    ms -= ms.min(50);
+                }
                 Ok(json!({"ok":true}))
             }
             "find" => self.find(call),
@@ -149,14 +161,21 @@ impl Host<'_> {
         }
         let v = self.ask("inspect", json!({"labels":true,"tree":true,"role":call["role"].as_str().unwrap_or(""),
             "name_contains":call["name"].as_str().unwrap_or(""),"_every":true,"_offscreen":true}))?;
+        // Rows use the units of the script, so a center can be passed back as a point.
+        let normalized = self.options["units"] == "normalized";
+        let unit = |half: f64, at: i64, size: &str| {
+            if normalized { ((at as f64 + half) * 1000. / num(&v, size).max(1) as f64).round() as i64 } else { at }
+        };
         let mut rows = vec![];
         for n in v["tree"]["nodes"].as_array().into_iter().flatten() {
             if n["offscreen"] == true {
                 continue;
             }
             let b = &n["bounds"];
-            let mut row = json!({"label":n["label"],"role":n["role"],"enabled":n["enabled"],"bounds":b,
-                "center":[num(b, "x") + num(b, "width") / 2, num(b, "y") + num(b, "height") / 2]});
+            let (x, y, w, h) = (num(b, "x"), num(b, "y"), num(b, "width"), num(b, "height"));
+            let mut row = json!({"label":n["label"],"role":n["role"],"enabled":n["enabled"],
+                "bounds":{"x":unit(0., x, "width"),"y":unit(0., y, "height"),"width":unit(0., w, "width"),"height":unit(0., h, "height")},
+                "center":[unit(0.5, x + w / 2, "width"), unit(0.5, y + h / 2, "height")]});
             if let Some(f) = n.get("field").and_then(|id| v["fields"].as_array()?.iter().find(|f| f["field"] == *id)) {
                 for key in ["field", "actions", "state"] {
                     row[key] = f[key].clone();
@@ -225,7 +244,7 @@ impl Host<'_> {
     }
 }
 
-pub fn run(q: &V, limit: u64, send: &dyn Fn(&str, V) -> R) -> R {
+pub fn run(q: &V, limit: u64, cancel: &AtomicBool, send: &dyn Fn(&str, V) -> R) -> R {
     let code = text(q, "code");
     if code.trim().is_empty() || code.len() > 32768 {
         return fail("invalid_argument", "code must be JavaScript of up to 32 KB.");
@@ -234,6 +253,7 @@ pub fn run(q: &V, limit: u64, send: &dyn Fn(&str, V) -> R) -> R {
     if !(1000..=55000).contains(&budget) {
         return fail("invalid_argument", "timeout_ms must be from 1000 to 55000.");
     }
+    engine::view_size(q, Rect::default())?;
     let started = Instant::now();
     let pick = |keys: &[&str]| {
         let mut v = json!({});
@@ -247,18 +267,22 @@ pub fn run(q: &V, limit: u64, send: &dyn Fn(&str, V) -> R) -> R {
     let mut host = Host {
         send,
         target: pick(&["window", "display"]),
-        options: pick(&["max_side", "units"]),
+        options: pick(&["units"]),
         size: (0, 0),
         until: started + Duration::from_millis((budget as u64).min(limit)),
+        cancel,
         inputs: 0,
         steps: Default::default(),
         printed: String::new(),
         cut: false,
         over: None,
     };
-    // Coordinates in the script refer to the image of this revision.
+    // Coordinates in the script refer to the image of this revision, whatever its scale.
     let first = host.ask("observe", json!({"_since":q["revision"]}))?;
     host.size = (num(&first, "width"), num(&first, "height"));
+    if first.get("source_width").is_some() {
+        host.options["max_side"] = json!(host.size.0.max(host.size.1));
+    }
 
     let mut p = sub()
         .arg("--script")
@@ -280,11 +304,23 @@ pub fn run(q: &V, limit: u64, send: &dyn Fn(&str, V) -> R) -> R {
     let mut say = |v: V| writeln!(input, "{v}").and_then(|_| input.flush());
     let mut done = V::Null;
     if say(json!({"code":code})).is_ok() {
-        // Longer than the interpreter's own limit, and long enough to start on a busy computer.
-        while let Ok(line) = rx.recv_timeout(THINK + Duration::from_secs(6)) {
+        loop {
+            // Longer than the interpreter's own limit, and long enough to start on a busy
+            // computer. After the time limit it only gets a moment to end.
+            let wait = (THINK + Duration::from_secs(6)).min(Duration::from_millis(host.left() + 500));
+            let Ok(line) = rx.recv_timeout(wait) else {
+                if host.left() == 0 && host.over.is_none() {
+                    host.over = Some(err("script_timeout"));
+                }
+                break;
+            };
             let Ok(mut m) = parse(&line) else { break };
             if let Some(result) = m.get_mut("done") {
                 done = result.take();
+                break;
+            }
+            // The script was told that it is over, but caught the error and went on.
+            if host.over.is_some() {
                 break;
             }
             if say(result(host.answer(&m["call"]))).is_err() {
@@ -294,6 +330,9 @@ pub fn run(q: &V, limit: u64, send: &dyn Fn(&str, V) -> R) -> R {
     }
     let _ = p.kill();
     let _ = p.wait();
+    if done.is_null() && let Some(e) = &host.over {
+        done = json!({"ok":false,"message":e["message"]});
+    }
     if done.is_null() {
         done = json!({"ok":false,"message":"The script process stopped."});
     }

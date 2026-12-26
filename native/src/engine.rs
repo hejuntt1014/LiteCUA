@@ -2206,12 +2206,18 @@ impl Session {
             ),
             "release" => self.release(h, q),
             "inspect" | "capture" | "observe" => {
-                // A script starts only from the view its coordinates were chosen in.
+                // A script starts only from the view its coordinates were chosen in, and keeps its scale.
+                let mut same = V::Null;
                 if let Some(rev) = q.get("_since") {
                     let seen = self.seen.get(&target).filter(|s| *rev == s.revision);
                     self.check(target, seen.ok_or_else(|| err("stale_observation"))?)
                         .map_err(|e| if self.life.guard().is_err() { e } else { err("stale_observation") })?;
+                    if let Some(s) = seen.filter(|s| s.view != (s.b.w, s.b.h)) {
+                        same = q.clone();
+                        same["max_side"] = json!(s.view.0.max(s.view.1));
+                    }
                 }
+                let q = if same.is_null() { q } else { &same };
                 if q["display"] == "virtual" && self.work.is_none() {
                     return Err(err("virtual_unavailable"));
                 }

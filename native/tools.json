@@ -679,7 +679,7 @@
     },
     {
       "name": "act_script",
-      "description": "Run a short JavaScript program that looks at a window's controls and decides what to do next. Use it for loops and conditions, such as ticking every row that matches. For a fixed list of steps use act_sequence. Functions, all synchronous: find(name or /regex/, role) returns [{label, role, enabled, bounds, center, actions, state}] of visible controls. click, doubleClick, rightClick and hover take (name, role), a row from find, or (x, y). press(name, role) invokes a button or link. fill(name, text) fills an empty field. type(text) and key('Ctrl+A') go to the clicked field. drag(svgPath), scroll(x, y, steps), wait(name, {role, ms, gone}), sleep(ms), read(name, role), print(value). act({action, ...}) runs any act_sequence step. Names must match exactly one control. A failed call throws an error with code. After an input whose effect is unknown the script ends. No files, network or timers. At most 200 inputs. return a value to receive it as result.",
+      "description": "Run a short JavaScript program that looks at a window's controls and decides what to do next. Use it for loops and conditions, such as ticking every row that matches. For a fixed list of steps use act_sequence. Functions, all synchronous: find(name or /regex/, role) returns [{label, role, enabled, bounds, center, actions, state}] of visible controls, in the script's units. click, doubleClick, rightClick and hover take (name, role), a row from find, or (x, y). press(name, role) invokes a button or link. fill(name, text) fills an empty field. type(text) and key('Ctrl+A') go to the clicked field. drag(svgPath), scroll(x, y, steps), wait(name, {role, ms, gone}), sleep(ms), read(name, role), print(value). act({action, ...}) runs any act_sequence step. Names must match exactly one control. A failed call throws an error with code. After an input whose effect is unknown the script ends. No files, network or timers. At most 200 inputs. return a value to receive it as result.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -729,7 +729,7 @@
             "type": "integer",
             "minimum": 200,
             "maximum": 8192,
-            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+            "description": "Shrink the image returned with after, as in act. Coordinates in code always refer to the image of revision."
           },
           "units": {
             "type": "string",
@@ -737,7 +737,7 @@
               "pixels",
               "normalized"
             ],
-            "description": "Default pixels of the image. normalized: x, y and path run from 0 to 1000 across the whole window or display."
+            "description": "Default pixels of the image of revision. normalized: x, y, path and find results run from 0 to 1000 across the whole window or display."
           },
           "skip_unchanged": {
             "type": "boolean",

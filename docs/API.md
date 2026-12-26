@@ -169,7 +169,9 @@ Over MCP, a failed `act`, `act_sequence` or finished `task` also has `next`, whi
 | `act({action, ...})` | Any step of a sequence. |
 | `print(...)`, `return` | Text and a value for the result, up to 8 KB each. |
 
-Calls are synchronous and throw an error with `code` when they fail. Every input goes through the same checks as a single action. After an input whose effect is unknown, no further input is accepted, even if the script catches the error. A script can send 200 inputs and run for `timeout_ms` (1000–55000, default 30000), with at most 2 seconds of computation between calls. The interpreter is a separate process without file, network or module functions. It is not an operating system sandbox. Inputs already sent are not undone when a script fails.
+Coordinates refer to the image of `revision`, also when it was shrunk with `max_side`. In the script call, `max_side` only sizes the image returned with `after`. With `units: "normalized"`, points and the rows of `find` run from 0 to 1000.
+
+Calls are synchronous and throw an error with `code` when they fail. Every input goes through the same checks as a single action. After an input whose effect is unknown, no further input is accepted, even if the script catches the error. At the time limit or on cancellation, a script that catches the error and goes on is ended. A script can send 200 inputs and run for `timeout_ms` (1000–55000, default 30000), with at most 2 seconds of computation between calls. The interpreter is a separate process without file, network or module functions. It is not an operating system sandbox. Inputs already sent are not undone when a script fails.
 
 ### Return an image with an action
 
