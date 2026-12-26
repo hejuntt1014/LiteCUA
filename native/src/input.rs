@@ -1131,7 +1131,11 @@ pub fn gesture(
                 report["touchpad"] = data
             }
         }
+        // An open classic menu holds the mouse until it closes. The next step picks from it.
+        let menu = flag(q, "_menu")
+            && binding::gui(dest).is_ok_and(|g| g.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) != 0);
         if report["capture_still_held"] == true
+            && !menu
             && matches!(
                 op,
                 "drag" | "click" | "double_click" | "right_click" | "middle_click"

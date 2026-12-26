@@ -47,6 +47,7 @@ Use one active workspace per interactive desktop. `workspace_busy` means another
 | `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Some grids, such as Excel, count their headers as row and column 0, so check the returned `cell` name. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `act_sequence` | One target and `revision`, 1–64 input objects in `actions`, optional final feedback. |
+| `act_script` | Off by default. A short JavaScript program with loops and conditions. See [Scripts](#scripts). |
 | `task` | Check a batch by `task_id`. Operations include `status`, `wait`, `pause`, `resume` and `cancel`. Set `image: true` for a progress frame. |
 | `release` | `window` restores its original position. Add matching `pid` and `primary: true` to hand it to the user. |
 | `finish` | Return all managed windows and close the work screen. The driver remains installed. |
@@ -78,6 +79,8 @@ Set `max_side` (CLI `--max-side`, 200–8192) on `capture`, `use_window`, `inspe
 Set `units: "normalized"` on `act` or `act_sequence` when a model gives coordinates from 0 to 1000. They always span the whole window or display, even if the image was cropped.
 
 A revision detects moved or resized windows, not a page that scrolled inside one. Set `verify_view: true` (CLI `--verify-view`) on an input to compare the area around each point with the image of that revision. If it differs, the call returns `view_changed` and sends nothing. Add `after: "auto"` to receive the new image in the same call. It needs the revision of the latest image. Animated content can also trigger it.
+
+Set `skip_unchanged: true` (CLI `--skip-unchanged`) on `capture`, `use_window`, `act` or `act_sequence` to save image tokens while nothing changes. If the new image is identical to the last whole image you received for the same target and size, the result has `image_omitted: true`, `frame_unchanged: true` and a usable revision, but no image. Leave it out when that image is no longer in your context.
 
 ### Explicit foreground input
 
@@ -111,11 +114,62 @@ During input, `capture` can return a live `preview_only` image. This preserves t
 
 Each step takes the arguments of an input action. Set the target, revision and feedback once. A step can include `delay_ms` from 0 to 5000 before execution. To press one key many times, set `repeat` from 1 to 500 on a single `key` action instead of repeating the step. A sequence holds at most 64 steps. Window fields refer to the original inspection. On the display, text and keys still require a valid clicked recipient. Each drag presses and releases independently. The request must fit in 128 KiB including JSON framing.
 
+### Steps that wait for a control
+
+In a window sequence, a step can name its control instead of giving a field or coordinates. LiteCUA looks it up when the step runs, so the control may appear, move or become enabled during the batch.
+
+```json
+{"window":123456,"revision":"FROM_CAPTURE","actions":[
+  {"action":"click","label":"Report menu"},
+  {"action":"invoke","label":"Archive","role":"Button"},
+  {"action":"wait","label":"Working","gone":true},
+  {"action":"invoke","label":"Confirm","wait_ms":5000}
+],"after":"auto"}
+```
+
+| Step argument | Meaning |
+| --- | --- |
+| `label` | The exact accessible name. Menu entries match with or without their shortcut. |
+| `role` | Optional role, such as `Button`, `Edit` or `Hyperlink`, when several controls share a name. |
+| `wait_ms` | How long to wait for exactly one enabled match, 0–10000, default 3000. |
+| `gone` | With `"action":"wait"`, wait until the name is no longer shown. |
+
+`label` works with `wait`, `click`, `middle_click`, `right_click`, `double_click`, `hover`, `type`, `invoke`, `toggle`, `choose`, `expand`, `collapse`, `range` and `scroll_to`. Menus that open during the batch are searched too. Dialogs are not: a dialog stops the batch with `windows_changed`, so bind it with `use_window` and continue there. A `wait` step without a label only applies its `delay_ms`.
+
+Nothing is sent for a step that ends with `label_not_found`, `label_ambiguous`, `label_disabled` or `label_uncertain`. `candidates` lists what was found. `label_uncertain` means the window has too many controls to rule out a second match.
+
+### Results of a sequence
+
 Check `completed` and each step's `effect`. A posted event remains unverified. With `after`, `frame_unchanged: true` means the image is identical to the one the action was based on. A changed window stack, stale layout, rejected action or unknown effect stops further input. `failed_step` starts at 1 and `failed_step_attempted` flags a potentially delivered step. Inspect the result before sending only the remaining actions. No previous action is rolled back. Use separate calls for decisions that depend on changing content inside an otherwise unchanged window.
 
 For forms, prefer `inspect` and `fill`. A window sequence can also target an empty native Windows edit with a click immediately followed by `type` without a field. LiteCUA rechecks the clicked control, inserts the text and reads it back. An occupied field stops the sequence. Custom editors may require a different route. Check the actual recipient and contents after unverified input.
 
 When a window change interrupts a sequence, `appeared_windows` describes the new windows at interruption. If you requested feedback, prefer `wait.appeared_windows` for the latest IDs, PIDs, owners and attachment status at the end of the wait. The revision in a returned frame still refers to its original target. Use `use_window` (CLI `attach` or `move`) for a new dialog. Request titles separately with `windows` if needed.
+
+Over MCP, a failed `act`, `act_sequence` or finished `task` also has `next`, which says whether the step may be sent again.
+
+### Scripts
+
+`act_script` is for steps that depend on what the window shows, such as ticking every row over an amount. It is off by default and then does not appear in the tool list. Turn it on with `LiteCUA.exe scripts on`, or for one client by adding `--scripts` after `mcp` in its settings, then restart the client. `LiteCUA.exe scripts off` removes it again.
+
+```json
+{"window":123456,"revision":"FROM_CAPTURE","after":"auto",
+ "code":"for (const r of find(/^Invoice/, 'CheckBox')) if (Number(r.label.split(' ').pop()) > 100 && r.state.value === 'off') click(r); return find(/^Total/)[0]?.label"}
+```
+
+| Function | Meaning |
+| --- | --- |
+| `find(name, role)` | Visible controls as `{label, role, enabled, bounds, center, actions, state}`. `name` is an exact name or a regular expression. The list has `truncated: true` if it may be incomplete. |
+| `click`, `doubleClick`, `rightClick`, `hover` | `(name, role, ms)`, a row from `find`, or `(x, y)`. |
+| `press(name, role, ms)`, `fill(name, text)` | Invoke a button or link. Fill an empty field. |
+| `type(text)`, `key(key, repeat)` | Input for the clicked field. |
+| `drag(path)`, `scroll(x, y, steps)` | As in `act`. |
+| `wait(name, {role, ms, gone})`, `sleep(ms)` | Wait for a control, or up to 5 seconds. |
+| `read(name, role)` | The text of one field. |
+| `act({action, ...})` | Any step of a sequence. |
+| `print(...)`, `return` | Text and a value for the result, up to 8 KB each. |
+
+Calls are synchronous and throw an error with `code` when they fail. Every input goes through the same checks as a single action. After an input whose effect is unknown, no further input is accepted, even if the script catches the error. A script can send 200 inputs and run for `timeout_ms` (1000–55000, default 30000), with at most 2 seconds of computation between calls. The interpreter is a separate process without file, network or module functions. It is not an operating system sandbox. Inputs already sent are not undone when a script fails.
 
 ### Return an image with an action
 

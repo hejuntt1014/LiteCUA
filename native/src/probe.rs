@@ -211,6 +211,9 @@ unsafe fn inspect(h: H, r: &V) -> R {
         if labels {
             node["label"] = json!(label)
         }
+        if flag(q, "_offscreen") && el.CurrentIsOffscreen().unwrap_or_default().as_bool() {
+            node["offscreen"] = json!(true)
+        }
         if !secret && bounds.valid() && !el.CurrentIsOffscreen().unwrap_or_default().as_bool() {
             let mut actions = vec![];
             let mut what = kind.to_ascii_lowercase();
@@ -363,7 +366,7 @@ impl Filter {
             .filter(|r| !r.is_empty())
             .collect();
         let name = text(q, "name_contains").to_lowercase();
-        (!roles.is_empty() || !name.is_empty()).then_some(Self { roles, name })
+        (!roles.is_empty() || !name.is_empty() || flag(q, "_every")).then_some(Self { roles, name })
     }
     // A cheap first pass. Fields rename some roles, which role() settles later.
     fn kind(&self, kind: &str) -> bool {
@@ -494,7 +497,15 @@ unsafe fn act(h: H, hw: H, e: &Element, op: &str, q: &V) -> R {
         }
         "invoke" => {
             if native && (cls == "button" || cls.starts_with("windowsforms10.button.")) {
-                if PostMessageW(hw as HWND, BM_CLICK, 0, 0) == 0 {
+                let dialog = GetParent(hw as HWND);
+                let id = GetDlgCtrlID(hw as HWND);
+                // A dialog in the background ignores BM_CLICK. Report the click to it directly.
+                let posted = if cls == "button" && id > 0 && class(dialog as H) == "#32770" && fg() != h {
+                    PostMessageW(dialog, WM_COMMAND, (id & 0xffff) as usize, hw as LPARAM)
+                } else {
+                    PostMessageW(hw as HWND, BM_CLICK, 0, 0)
+                };
+                if posted == 0 {
                     return Err(err("message_rejected"));
                 }
                 route = "button_click"

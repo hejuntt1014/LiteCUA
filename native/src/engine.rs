@@ -1,5 +1,6 @@
 use super::*;
 use crate::display::Screen;
+use std::sync::Arc;
 pub const INPUTS: &[&str] = &[
     "click",
     "middle_click",
@@ -21,6 +22,11 @@ pub const INPUTS: &[&str] = &[
     "range",
     "scroll_to",
     "fill",
+];
+// Actions a sequence step may aim at a control by name, looked up when the step runs.
+const NAMED: &[&str] = &[
+    "wait", "click", "middle_click", "hover", "right_click", "double_click", "type", "invoke",
+    "toggle", "choose", "expand", "collapse", "range", "scroll_to",
 ];
 #[derive(Clone)]
 pub struct Seen {
@@ -96,7 +102,9 @@ pub struct Session {
     pub targets: HashMap<H, Target>,
     scene: Option<Scene>,
     // The last image given to the agent, to tell it when an action changed nothing.
-    frame: Option<(String, Image)>,
+    frame: Option<(String, Arc<Image>)>,
+    // The last whole image the agent holds for a target, for skip_unchanged.
+    given: Option<(H, (i32, i32), Arc<Image>)>,
     // Focus to return once the list or dialog an action opened is gone.
     owed: Option<focus::Debt>,
     // Windows whose web content has been given time to appear.
@@ -134,6 +142,7 @@ impl Session {
         clipboard::settle_late(true);
         self.scene = None;
         self.frame = None;
+        self.given = None;
         if let Some(debt) = self.owed.take() {
             debt.pay();
         }
@@ -589,6 +598,7 @@ impl Session {
             v["target"] = info(h, false, self.targets[&h].moved)
         }
         let mut filter = V::Null;
+        let mut given = None;
         if inspect {
             let mut controls = probe::query(h, "inspect", q, &V::Null, probe::PATIENT)?;
             // Chromium builds its accessibility tree on the first request, so the
@@ -606,8 +616,8 @@ impl Session {
             if flag(q, "tree") {
                 v["tree"] = controls["tree"].clone()
             }
-            if !text(q, "role").is_empty() || !text(q, "name_contains").is_empty() {
-                filter = json!({"role":q["role"],"name_contains":q["name_contains"]});
+            if !text(q, "role").is_empty() || !text(q, "name_contains").is_empty() || flag(q, "_every") {
+                filter = json!({"role":q["role"],"name_contains":q["name_contains"],"_every":q["_every"]});
                 v["truncated"] = controls["tree"]["truncated"].clone();
                 // More matches than fields: the rest are off screen or cannot be operated.
                 v["matched"] = json!(controls["tree"]["nodes"].as_array().map_or(0, Vec::len));
@@ -618,6 +628,10 @@ impl Session {
                 Some(frame) => frame,
                 None => self.surface.pixels(h, b)?,
             };
+            let same = flag(q, "skip_unchanged")
+                && self.given.as_ref().is_some_and(|(target, size, old)| {
+                    (*target, *size) == (h, view) && pixels.diff(old).is_none()
+                });
             let region = if flag(q, "crop") {
                 previous
                     .and_then(|old| pixels.diff(old))
@@ -625,6 +639,12 @@ impl Session {
             } else {
                 pixels.full()
             };
+            // A crop alone does not show the agent what else has changed.
+            let whole = same || region == pixels.full();
+            if same {
+                v["frame_unchanged"] = json!(true);
+                v["image_omitted"] = json!(true);
+            } else {
             let (region, bytes) = if view == (b.w, b.h) {
                 (region, pixels.png(region)?)
             } else {
@@ -651,6 +671,9 @@ impl Session {
             } else {
                 v["png"] = json!(B64.encode(bytes))
             }
+            }
+            let pixels = Arc::new(pixels);
+            given = Some(whole.then(|| (h, view, pixels.clone())));
             self.frame = Some((rev.clone(), pixels));
         }
         if b != self.area(h)? {
@@ -696,6 +719,9 @@ impl Session {
                 stack,
             },
         );
+        if let Some(given) = given {
+            self.given = given;
+        }
         Ok(v)
     }
     fn feedback(&mut self, h: H, q: &V, v: &mut V, base: &[H], before: Option<&Image>) -> R<()> {
@@ -771,6 +797,8 @@ impl Session {
                     "source_width",
                     "source_height",
                     "image_region",
+                    "image_omitted",
+                    "frame_unchanged",
                     "png",
                     "path",
                 ] {
@@ -794,6 +822,220 @@ impl Session {
             .as_array()
             .and_then(|a| a.iter().find(|x| num(x, "field") == f))
             .ok_or_else(|| err("unknown_field"))
+    }
+    // The window as it is now. A step that finds its control by name does not depend
+    // on the image, so menus and other popups may have come or gone.
+    fn current(&self, h: H, seen: &Seen) -> R<Seen> {
+        let now = Seen {
+            revision: seen.revision.clone(),
+            fields: V::Null,
+            stack: self.stack(h),
+            positions: vec![],
+            ..*seen
+        };
+        self.check(h, &now)?;
+        if !binding::enabled(h) {
+            return Err(err("windows_changed"));
+        }
+        Ok(now)
+    }
+    // Menus and dropdowns can be windows of their own.
+    fn menus(&self, h: H) -> Vec<H> {
+        let mut all = self.stack(h);
+        all.retain(|w| !self.targets.contains_key(w) && binding::menu(*w, h));
+        all.truncate(4);
+        all
+    }
+    // Wait until one control has this name, then return the step aimed at it and its window.
+    fn locate(&self, h: H, seen: &Seen, s: &V, until: Instant) -> R<(H, V, Vec<input::Pt>, Seen)> {
+        let op = text(s, "action");
+        let want = text(s, "label").trim();
+        let gone = flag(s, "gone");
+        let filter = json!({"role":s["role"],"name_contains":want});
+        let mut query = filter.clone();
+        query["labels"] = json!(true);
+        query["_offscreen"] = json!(true);
+        let web = input::web_view(h);
+        let pointer = matches!(op, "click" | "middle_click" | "hover" | "right_click" | "double_click");
+        loop {
+            tasks::boundary(&self.life)?;
+            let mut now = self.current(h, seen)?;
+            let mut complete = true;
+            // A page that has not reported its content yet is not proof of absence.
+            let mut settled = true;
+            let mut named = vec![];
+            let mut hits: Vec<(H, V, V)> = vec![];
+            for w in [h].into_iter().chain(self.menus(h)) {
+                // Some menus are listed under the window as well.
+                if !hits.is_empty() {
+                    break;
+                }
+                let found = match probe::query(w, "inspect", &query, &V::Null, probe::PATIENT) {
+                    Ok(v) => v,
+                    Err(e) if w == h => return Err(e),
+                    // The menu closed meanwhile.
+                    Err(_) => continue,
+                };
+                complete &= found["tree"]["truncated"] != true;
+                settled &= w != h || !web || found["page"] == true;
+                let area = client(w);
+                let mut here = vec![];
+                for n in found["tree"]["nodes"].as_array().into_iter().flatten() {
+                    let name = text(n, "label");
+                    // Menus append the shortcut to the name after a tab.
+                    if name.trim() != want && name.split('\t').next().is_none_or(|x| x.trim() != want) {
+                        continue;
+                    }
+                    let field = found["fields"]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|f| n.get("field").is_some() && f["field"] == n["field"]))
+                        .cloned()
+                        .unwrap_or_default();
+                    let r = routing::bounds(n, Rect::default());
+                    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+                    let shown = n["offscreen"] != true;
+                    let fits = if op == "wait" {
+                        shown
+                    } else if pointer {
+                        shown && r.valid() && (0..area.w).contains(&x) && (0..area.h).contains(&y)
+                    } else {
+                        field["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == op))
+                    };
+                    if w == h {
+                        named.push(n.clone());
+                    }
+                    if fits {
+                        here.push((w, n.clone(), field));
+                    }
+                }
+                if pointer {
+                    // A caption inside a button, or a heading of the same name, is not a second button.
+                    if here.iter().any(|(_, _, f)| !f.is_null()) {
+                        here.retain(|(_, _, f)| !f.is_null());
+                    }
+                    let ids: Vec<_> = here.iter().map(|(_, n, _)| n["id"].clone()).collect();
+                    here.retain(|(_, n, _)| !ids.contains(&n["parent"]));
+                }
+                hits.append(&mut here);
+            }
+            let mut failure = if op == "wait" {
+                if gone && hits.is_empty() && complete && settled || !gone && !hits.is_empty() {
+                    return Ok((h, V::Null, vec![], now));
+                }
+                err(match (gone, complete) {
+                    (true, true) => "label_still_present",
+                    (_, false) => "label_uncertain",
+                    _ => "label_not_found",
+                })
+            } else {
+                match hits.as_slice() {
+                    [] if complete => err("label_not_found"),
+                    [(w, node, field)] if complete && node["enabled"] == true => {
+                        let r = routing::bounds(node, client(*w));
+                        let center = (r.x + r.w / 2, r.y + r.h / 2);
+                        // An entry listed under the window can still be drawn by its open menu.
+                        let over = root(input::hit(center));
+                        let menu = pointer && *w == h && self.menus(h).contains(&over);
+                        // Menus may close when input is prepared for them, so choose the entry directly.
+                        let entry = (*w != h || menu)
+                            && op == "click"
+                            && field["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "invoke"));
+                        let w = if menu && !entry { over } else { *w };
+                        if w != h {
+                            now = Seen {
+                                revision: now.revision,
+                                b: client(w),
+                                fields: V::Null,
+                                stack: self.stack(w),
+                                positions: vec![],
+                                dpi: unsafe { GetDpiForWindow(w as HWND) },
+                                logical: logical(w, false),
+                                view: now.view,
+                            };
+                        }
+                        let mut step = s.clone();
+                        let o = step.as_object_mut().unwrap();
+                        for key in ["label", "role", "wait_ms", "delay_ms"] {
+                            o.remove(key);
+                        }
+                        let mut pts = vec![];
+                        if entry {
+                            step["action"] = json!("invoke");
+                        }
+                        if pointer && !entry {
+                            pts.push(center);
+                        } else {
+                            let mut f = field.clone();
+                            f["_filter"] = filter;
+                            step["field"] = f["field"].clone();
+                            now.fields = json!([f]);
+                        }
+                        return Ok((w, step, pts, now));
+                    }
+                    [_] if complete => err("label_disabled"),
+                    [_, _, ..] => err("label_ambiguous"),
+                    _ => err("label_uncertain"),
+                }
+            };
+            if Instant::now() >= until {
+                failure["label"] = json!(want);
+                let rows: Vec<&V> = if hits.is_empty() {
+                    named.iter().collect()
+                } else {
+                    hits.iter().filter(|x| x.0 == h).map(|x| &x.1).collect()
+                };
+                if !rows.is_empty() {
+                    failure["candidates"] = rows
+                        .iter()
+                        .take(8)
+                        .map(|n| {
+                            let mut row = json!({"role":n["role"],"enabled":n["enabled"],"bounds":n["bounds"]});
+                            to_view(&mut row["bounds"], now.b, now.view);
+                            if n["offscreen"] == true {
+                                row["offscreen"] = json!(true);
+                            }
+                            row
+                        })
+                        .collect();
+                }
+                return Err(failure);
+            }
+            sleep(80);
+        }
+    }
+    fn named(&mut self, h: H, seen: &Seen, s: &V, attempted: &mut bool) -> R {
+        let started = Instant::now();
+        let budget = if s.get("wait_ms").is_some() { num(s, "wait_ms") } else { 3000 };
+        let until = started + Duration::from_millis(budget as u64);
+        let mut v = loop {
+            let (w, step, pts, now) = self.locate(h, seen, s, until)?;
+            if step.is_null() {
+                break json!({"ok":true,"effect":"verified"});
+            }
+            if w != h {
+                // Hold the menu only for this step. It closes by itself.
+                self.targets.insert(w, Target::new(w, pid(w))?);
+            }
+            let done = self.step(w, &now, &step, &pts, attempted);
+            if w != h {
+                self.targets.remove(&w);
+                self.clicked.remove(&w);
+            }
+            match done {
+                // It moved between the look and the action, and nothing was sent.
+                Err(e)
+                    if !*attempted
+                        && Instant::now() < until
+                        && matches!(text(&e, "code"), "stale_observation" | "unknown_field" | "target_changed") =>
+                {
+                    sleep(80)
+                }
+                other => break other?,
+            }
+        };
+        v["label"] = json!(text(s, "label").trim());
+        v["waited_ms"] = json!(started.elapsed().as_millis() as u64);
+        Ok(v)
     }
     fn field_action(&mut self, h: H, op: &str, q: &V, field: &V, attempted: &mut bool) -> R {
         self.life.guard()?;
@@ -1293,16 +1535,38 @@ impl Session {
             if many && s.get("action").is_none() {
                 return Err(err("invalid_step"));
             }
+            let label = s.get("label").is_some();
+            if many && !label && ["role", "wait_ms", "gone"].iter().any(|k| s.get(*k).is_some()) {
+                return fail("invalid_step", "role, wait_ms and gone belong to a step with label.");
+            }
+            if many && label {
+                let name = text(s, "label").trim();
+                if h == 0 {
+                    return fail("invalid_step", "Steps with label need a window. Use its window ID instead of the display.");
+                }
+                if !NAMED.contains(&op) || flag(s, "gone") && op != "wait" {
+                    return fail("invalid_step", "This action cannot use label, or gone was set without wait.");
+                }
+                if name.is_empty() || name.chars().count() > 200 {
+                    return fail("invalid_step", "label must be the exact accessible name, up to 200 characters.");
+                }
+                if ["x", "y", "path", "field", "entries"].iter().any(|k| s.get(*k).is_some()) {
+                    return fail("invalid_step", "Give a step either label or a field or coordinates.");
+                }
+                if !(0..=10000).contains(&num(s, "wait_ms")) {
+                    return fail("invalid_step", "wait_ms must be between 0 and 10000.");
+                }
+            }
             if op == "type" && (text(s, "text").is_empty() || text(s, "text").contains('\0')) {
                 return Err(err("invalid_value"));
             }
-            if !INPUTS.contains(&op) && !(op == "replace" && !many) && !(op == "read" && !many) {
+            if !INPUTS.contains(&op) && !(many && op == "wait") && !(op == "replace" && !many) && !(op == "read" && !many) {
                 return Err(err("invalid_action"));
             }
             if many
                 && [
                     "window", "session", "display", "revision", "command", "after", "output",
-                    "units", "verify_view", "max_side",
+                    "units", "verify_view", "max_side", "skip_unchanged",
                 ]
                 .iter()
                 .any(|k| s.get(*k).is_some())
@@ -1312,7 +1576,7 @@ impl Session {
             if !(0..=5000).contains(&num(s, "delay_ms")) {
                 return Err(err("invalid_delay"));
             }
-            let paths = if matches!(
+            let paths = if !(many && label) && matches!(
                 op,
                 "click"
                     | "middle_click"
@@ -1407,7 +1671,7 @@ impl Session {
         plan: &[Vec<Vec<input::Pt>>],
         shown: Option<&Image>,
     ) -> R<Option<V>> {
-        let shown = shown.or(self.frame.as_ref().map(|f| &f.1));
+        let shown = shown.or(self.frame.as_ref().map(|f| &*f.1));
         let Some(old) = shown.filter(|_| plan.iter().flatten().any(|p| !p.is_empty())) else {
             return Ok(None);
         };
@@ -1456,6 +1720,8 @@ impl Session {
                 &paths,
             );
             tasks::finish(&result);
+            // Nobody may have asked for the final image of a background task.
+            self.given = None;
         }
     }
 
@@ -1483,7 +1749,7 @@ impl Session {
             self.seen.clear();
         }
         let mut error = if flag(q, "verify_view") {
-            self.moved(h, seen, plan, shown.as_ref())?
+            self.moved(h, seen, plan, shown.as_deref())?
         } else {
             None
         };
@@ -1506,7 +1772,10 @@ impl Session {
                     sleep(ms.min(15) as u64);
                     ms -= 15
                 }
-                if i > 0
+                let named = many && s.get("label").is_some();
+                if named {
+                    self.current(h, seen)?;
+                } else if i > 0
                     && steps[i - 1]["action"] == "drag"
                     && matches!(text(s, "action"), "drag" | "click")
                 {
@@ -1558,7 +1827,25 @@ impl Session {
                 self.pending_popup = None;
                 let paths = &plan[i];
                 let owed = self.owed.is_some();
-                let mut out = self.step(h, seen, s, &paths[0], &mut attempted)?;
+                let picks = many && steps.get(i + 1).is_some_and(|n| n.get("label").is_some());
+                let opens;
+                let s = if picks && s["action"] == "right_click" {
+                    opens = {
+                        let mut s = s.clone();
+                        s["_menu"] = json!(true);
+                        s
+                    };
+                    &opens
+                } else {
+                    s
+                };
+                let mut out = if named {
+                    self.named(h, seen, s, &mut attempted)?
+                } else if text(s, "action") == "wait" {
+                    json!({"ok":true,"effect":"verified"})
+                } else {
+                    self.step(h, seen, s, &paths[0], &mut attempted)?
+                };
                 if owed && self.repay() {
                     out["foreground_returned"] = json!(true);
                 }
@@ -1672,7 +1959,7 @@ impl Session {
         if v["ok"] == true
             && let (Some(old), Some((_, new))) = (&shown, &self.frame)
             && (old.w, old.h) == (new.w, new.h)
-            && new.diff(old).is_none()
+            && new.diff(old.as_ref()).is_none()
         {
             v["frame_unchanged"] = json!(true);
         }
@@ -1919,6 +2206,12 @@ impl Session {
             ),
             "release" => self.release(h, q),
             "inspect" | "capture" | "observe" => {
+                // A script starts only from the view its coordinates were chosen in.
+                if let Some(rev) = q.get("_since") {
+                    let seen = self.seen.get(&target).filter(|s| *rev == s.revision);
+                    self.check(target, seen.ok_or_else(|| err("stale_observation"))?)
+                        .map_err(|e| if self.life.guard().is_err() { e } else { err("stale_observation") })?;
+                }
                 if q["display"] == "virtual" && self.work.is_none() {
                     return Err(err("virtual_unavailable"));
                 }

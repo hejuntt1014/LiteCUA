@@ -110,7 +110,7 @@ These interfaces describe the `main` branch. Use the local MCP server or the CLI
 | --- | --- |
 | Select a window | Find an app with `windows`. Use `use_window` to move it or leave it in place. Both placements work in the same task. |
 | Inspect the UI | Get an image, a control tree and field IDs together with `inspect`. Use `read` for a field or a visible spreadsheet cell. |
-| Act | Use `act` to click, scroll, drag along a path or fill a form. Group predictable steps in one [`act_sequence`](docs/API.md#run-a-sequence). |
+| Act | Use `act` to click, scroll, drag along a path or fill a form. Group predictable steps in one [`act_sequence`](docs/API.md#run-a-sequence), which can wait for a control by name. For loops and conditions, turn on [`act_script`](docs/API.md#scripts). |
 | Check the result | Pass the latest `revision` with the next action. Observe again if the layout changes. [Wait for a control or a stable image](docs/API.md#return-an-image-with-an-action) before capturing the result. |
 | Hand back control | Return one window with `release` or end the task and return all windows with `finish`. |
 

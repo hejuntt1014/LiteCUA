@@ -50,6 +50,8 @@ node tests/mcp.mjs --virtual
 
 The MCP test exercises discovery, real PNG responses, app state changes, stale-revision rejection, cancellation, clean disconnect and abrupt MCP process exit. The PowerShell suite covers display and window coordinates, two overlapping applications, a hung UIA provider, the independent pointer and placement restoration. Use `-Pointer` instead of `-Virtual` to test the visible mouse locator. Keep the cursor in the middle of the primary screen. If Windows does not focus the new probe, click its blank green region once when prompted. The test measures contrast on both sides of the pointer without saving screen images. Press Esc twice to abort an active control session.
 
+[`tests/bench.mjs`](../tests/bench.mjs) measures whole tasks on a local page in Microsoft Edge: time, tool calls, images and whether the page ended in the right state. By default it is scripted and calls no model. `node tests/bench.mjs --agent claude` or `--agent codex` lets that client do the tasks, which uses its quota or costs money. Repeat `--exe` to compare builds and use `--runs` for more than one sample.
+
 The [Codex check](../tests/codex.mjs) runs `node tests/codex.mjs ABSOLUTE_TEST_HOME` with an isolated Codex installation. Run `LiteCUA.exe install codex --home ABSOLUTE_TEST_HOME` first. It uses an ephemeral app-server thread with no model turn. The [DSH check](../tests/dsh.mjs) runs with the matching DSH packages, `yaml` and an isolated DSH home populated by the installer. Run both from a test account or temporary home. The installed client CLIs can also check registration with `claude mcp list` and `opencode mcp list`. OpenCode may need a moment to start the local service.
 
 ## Source layout

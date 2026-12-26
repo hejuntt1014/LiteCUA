@@ -110,7 +110,7 @@ Invoke-WebRequest $url -OutFile .\install.ps1 -UseBasicParsing
 | --- | --- |
 | 选择窗口 | 用 `windows` 定位应用，`use_window` 指定原位或工作屏。同一任务可以混用两种位置。 |
 | 看懂界面 | `inspect` 可同时返回截图、控件树和字段 ID。用 `read` 读取指定字段或可见表格单元格。 |
-| 执行操作 | `act` 支持点击、滚动、按路径拖动和填写表单。已确定的步骤可合并为一次 [`act_sequence`](docs/API.md#run-a-sequence)。 |
+| 执行操作 | `act` 支持点击、滚动、按路径拖动和填写表单。已确定的步骤可合并为一次 [`act_sequence`](docs/API.md#run-a-sequence)，步骤中途可以按名字等待控件出现。需要循环和判断时，可以开启 [`act_script`](docs/API.md#scripts)。 |
 | 核对结果 | 将截图的 `revision` 用于下一步操作。遇到布局变化时重新观察。可[等待控件出现或画面稳定](docs/API.md#return-an-image-with-an-action)后再取图。 |
 | 交接控制 | `release` 归还单个窗口，`finish` 结束任务并归还全部窗口。 |
 

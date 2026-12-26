@@ -88,6 +88,10 @@
             "minimum": 200,
             "maximum": 8192,
             "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+          },
+          "skip_unchanged": {
+            "type": "boolean",
+            "description": "As in act."
           }
         },
         "required": [
@@ -146,6 +150,10 @@
             "minimum": 200,
             "maximum": 8192,
             "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+          },
+          "skip_unchanged": {
+            "type": "boolean",
+            "description": "As in act."
           }
         },
         "required": []
@@ -423,6 +431,10 @@
           "verify_view": {
             "type": "boolean",
             "description": "First compare the area around each point with the image of this revision. view_changed means the content moved or changed and nothing was sent. For pages that may scroll by themselves."
+          },
+          "skip_unchanged": {
+            "type": "boolean",
+            "description": "If the image is identical to the last one you received for this target, return frame_unchanged and image_omitted instead of the image. Leave it out if you no longer have that image."
           }
         },
         "required": [
@@ -433,7 +445,7 @@
     },
     {
       "name": "act_sequence",
-      "description": "Run predictable inputs with one window or display revision. Each item uses act arguments without target or revision. Prefer inspect then fill for forms. Check completed, one-based failed_step and the actual result. Add after=auto for a final image or wait for a named control. For long batches use background=true. Check task_id with task before finish.",
+      "description": "Run predictable inputs with one window or display revision. Each item uses act arguments without target or revision. When a step depends on something that appears later, give it a label instead of coordinates, or add a wait step. Prefer inspect then fill for forms. Check completed, one-based failed_step and the actual result. Add after=auto for a final image or wait for a named control. For long batches use background=true. Check task_id with task before finish.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -482,7 +494,8 @@
                     "collapse",
                     "range",
                     "scroll_to",
-                    "fill"
+                    "fill",
+                    "wait"
                   ]
                 },
                 "x": {
@@ -577,6 +590,24 @@
                   "minimum": 0,
                   "maximum": 5000,
                   "description": "Optional delay before this step."
+                },
+                "label": {
+                  "type": "string",
+                  "description": "Window sequences only: exact accessible name of the control, looked up when the step runs. Use it instead of field or x and y for controls that appear or move during the batch. The step waits until exactly one enabled control has this name. If none or several do, nothing is sent and the batch stops."
+                },
+                "role": {
+                  "type": "string",
+                  "description": "With label: narrow it to a role such as Button, Edit or Hyperlink."
+                },
+                "wait_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 10000,
+                  "description": "With label: how long to wait for it, default 3000."
+                },
+                "gone": {
+                  "type": "boolean",
+                  "description": "With action wait: wait until no control has this label, such as a loading notice."
                 }
               }
             }
@@ -634,11 +665,88 @@
           "verify_view": {
             "type": "boolean",
             "description": "First compare the area around each point with the image of this revision. view_changed means the content moved or changed and nothing was sent. For pages that may scroll by themselves."
+          },
+          "skip_unchanged": {
+            "type": "boolean",
+            "description": "As in act."
           }
         },
         "required": [
           "revision",
           "actions"
+        ]
+      }
+    },
+    {
+      "name": "act_script",
+      "description": "Run a short JavaScript program that looks at a window's controls and decides what to do next. Use it for loops and conditions, such as ticking every row that matches. For a fixed list of steps use act_sequence. Functions, all synchronous: find(name or /regex/, role) returns [{label, role, enabled, bounds, center, actions, state}] of visible controls. click, doubleClick, rightClick and hover take (name, role), a row from find, or (x, y). press(name, role) invokes a button or link. fill(name, text) fills an empty field. type(text) and key('Ctrl+A') go to the clicked field. drag(svgPath), scroll(x, y, steps), wait(name, {role, ms, gone}), sleep(ms), read(name, role), print(value). act({action, ...}) runs any act_sequence step. Names must match exactly one control. A failed call throws an error with code. After an input whose effect is unknown the script ends. No files, network or timers. At most 200 inputs. return a value to receive it as result.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "window": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "display": {
+            "type": "string",
+            "enum": [
+              "virtual"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "JavaScript, for example: for (const r of find(/^Invoice/, 'CheckBox')) if (r.state.value === 'off') click(r); return find(/^Total/)[0].label"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 55000,
+            "description": "Limit for the whole script, default 30000."
+          },
+          "after": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "stable",
+              "changed",
+              "window_appeared",
+              "window_closed",
+              "element_appeared",
+              "element_disappeared",
+              "element_enabled"
+            ],
+            "description": "auto waits for a stable frame. changed compares to a baseline. Window and element conditions require a window. Timeout returns the last available state."
+          },
+          "label": {
+            "type": "string",
+            "description": "Exact accessible name for element conditions."
+          },
+          "max_side": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8192,
+            "description": "Shrink the returned image so its longer side is at most this many pixels, for example 1280. Use coordinates of that image as they are. LiteCUA converts them back."
+          },
+          "units": {
+            "type": "string",
+            "enum": [
+              "pixels",
+              "normalized"
+            ],
+            "description": "Default pixels of the image. normalized: x, y and path run from 0 to 1000 across the whole window or display."
+          },
+          "skip_unchanged": {
+            "type": "boolean",
+            "description": "As in act."
+          }
+        },
+        "required": [
+          "revision",
+          "code"
         ]
       }
     },
