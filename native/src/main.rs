@@ -44,6 +44,7 @@ mod pad;
 mod panel;
 mod probe;
 mod routing;
+mod script;
 mod setup;
 mod tasks;
 use desktop::*;
@@ -138,6 +139,34 @@ fn err(code: &str) -> V {
         "view_changed" => "What is under this point differs from the image, for example because the page scrolled. Nothing was sent. Use the new image.",
         "outside_window" => "The point is outside the image. Use pixel coordinates of the last capture.",
         "outside_display" => "The point is outside the work screen image.",
+        "script_timeout" => "The script reached its time limit. Inputs already sent are not undone.",
+        "script_limit" => "A script can send at most 200 inputs.",
+        "label_not_found" => "No control with exactly this name that accepts the action appeared in time. Nothing was sent for this step. Inspect with name_contains to see the names in use.",
+        "label_ambiguous" => "Several controls have this name, so nothing was sent for this step. Add role, or inspect and use a field.",
+        "label_disabled" => "The control is there but stayed disabled. Nothing was sent for this step. Check what it still needs.",
+        "label_still_present" => "The control was still shown when the time ran out. Raise wait_ms or look at the window.",
+        "label_uncertain" => "The window has too many controls to be sure about this name. Nothing was sent for this step. Capture it and use coordinates or a field.",
+        "display_changed" => "The screens changed. Capture again, or start again if the work screen is gone.",
+        "display_not_ready" => "The work screen did not open in time. Try start once more, or use mode=window.",
+        "display_missing" => "This screen no longer exists. Check status for the current screens.",
+        "driver_missing" => "The work-screen driver is not installed. Use mode=window, or ask the user to install it in LiteCUA settings.",
+        "remote_session" => "The work screen is unavailable in a remote desktop session. Use mode=window.",
+        "topology_busy" => "Windows is still changing the screen layout. Try again in a moment.",
+        "file_unavailable" => "A file to paste does not exist. Use existing absolute paths.",
+        "image_unavailable" | "image_unreadable" => "The image to paste is missing, too large or not a readable image. Use the absolute path of an existing file.",
+        "clipboard_rejected" => "Windows refused the clipboard content. Nothing was pasted.",
+        "invalid_frame" => "The window has no visible content area. Check that it is open and not minimized.",
+        "invalid_operation" => "operation accepts status, wait, pause, resume or cancel. A cancelled task cannot be paused or resumed.",
+        "move_failed" => "The window could not be moved. It may run as administrator. Use placement=here or ask the user.",
+        "pen_unavailable" => "The pen is not available here. Leave via unset, or use an inspected field.",
+        "contact_lost" | "contact_release_unconfirmed" => "The gesture was interrupted. Look at the window before sending more input.",
+        "pointer_changed" => "The user moved the mouse, so the gesture stopped. Look at the window before continuing.",
+        "activation_guard_failed" => "The application could not be kept in the background. Nothing was sent. Observe again.",
+        "probe_failed" | "uia_unavailable" => "The window did not list its controls. Capture it and use coordinates.",
+        "task_cancelled" => "The task was cancelled. Steps already sent are not undone.",
+        "too_large" => "The request or answer is over the size limit. Split it, or set max_side for images.",
+        "duplicate_argument" => "An option was given twice.",
+        "unsupported_action" => "This control does not offer the action. Inspect it and use one it lists.",
         "windows_changed" => "A window of this app opened or closed. Observe again before continuing.",
         "capture_timeout" => "The window did not draw itself in time. It may be busy. Try again shortly.",
         "capture_failed" => "The window could not be captured. Observe it again.",
@@ -228,6 +257,7 @@ fn request(a: &[String]) -> R {
             "max-side" => "max_side",
             "verify-view" => "verify_view",
             "name-contains" => "name_contains",
+            "skip-unchanged" => "skip_unchanged",
             _ => k,
         };
         if q.get(k).is_some() {
@@ -260,6 +290,7 @@ fn main() {
         "--close-idle-display" => return emit(result(display::idle())),
         "--worker" => return ipc::worker(),
         "--probe" => return probe::child(),
+        "--script" => return script::child(),
         "mcp" => return mcp::run(),
         #[cfg(feature = "hermes")]
         "--gateway" | "--lite-watch" => return gateway::run(&a),
@@ -285,6 +316,8 @@ fn main() {
         "clients" | "doctor" | "install" | "update" | "uninstall"
     ) {
         result(setup::run(&a))
+    } else if cmd == "scripts" {
+        result(script::switch(&a[1..]))
     } else if cmd.starts_with("driver-") || cmd == "--manage-display" {
         result(driver::run(
             cmd.strip_prefix("driver-")

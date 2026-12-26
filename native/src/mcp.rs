@@ -5,7 +5,11 @@ use std::sync::{
     mpsc,
 };
 fn tools() -> V {
-    serde_json::from_str(include_str!("../tools.json")).unwrap()
+    let mut v: V = serde_json::from_str(include_str!("../tools.json")).unwrap();
+    if !script::enabled() {
+        v["tools"].as_array_mut().unwrap().retain(|t| t["name"] != "act_script");
+    }
+    v
 }
 pub fn help() -> V {
     json!({"ok":true,"name":"LiteCUA","usage":"LiteCUA start [--virtual] | windows | attach | move | capture | inspect | request [--file FILE] | stop | mcp","request":{"command":"sequence","window":123,"revision":"FROM_CAPTURE","actions":[{"action":"click","x":120,"y":80}]},"tools":tools()["tools"]})
@@ -184,6 +188,11 @@ impl Client {
         if !self.active {
             return Err(err("not_started"));
         }
+        if name == "act_script" {
+            // The desktop relay gives up on a call after about 12 seconds.
+            let relay = cfg!(feature = "hermes") && env::args().any(|a| a == "--relay");
+            return script::run(&q, if relay { 9000 } else { u64::MAX }, &|op, q| self.send(op, q));
+        }
         let op = match name {
             "use_window" => {
                 let work = match text(&q, "placement") {
@@ -198,8 +207,10 @@ impl Client {
                 }
                 self.send(if work { "move" } else { "attach" }, q.clone())?;
                 let mut shot = json!({"window":q["window"]});
-                if let Some(side) = q.get("max_side") {
-                    shot["max_side"] = side.clone();
+                for key in ["max_side", "skip_unchanged"] {
+                    if let Some(value) = q.get(key) {
+                        shot[key] = value.clone();
+                    }
                 }
                 q = shot;
                 "capture".to_string()
@@ -251,6 +262,39 @@ impl Client {
         };
         self.send(&op, q)
     }
+}
+// Say whether a failed step may be sent again. Messages explain the cause, but a
+// repeated click or message is the costlier mistake.
+fn advise(name: &str, answer: &mut V) {
+    let v = match name {
+        "act" | "act_sequence" => answer,
+        "task" if answer.get("result").is_some() => &mut answer["result"],
+        _ => return,
+    };
+    let next = if v["ok"] == false {
+        if matches!(
+            text(v, "code"),
+            "stopped_by_user" | "session_ended" | "paused" | "task_cancelled" | "transport_lost"
+        ) || v.get("failed_step").is_none()
+        {
+            return;
+        }
+        let done = num(v, "completed");
+        if v["failed_step_attempted"] == true {
+            "The failed step may have taken effect. Look at the window first, and do not send that step again unless it clearly did nothing.".to_string()
+        } else if v["revision_valid"] == true || v.get("results").is_none() {
+            "Nothing was sent. The revision still works, so correct the step and send it again.".to_string()
+        } else if done > 0 {
+            format!("Steps 1 to {done} were sent. Get a new revision and continue from step {}. Do not repeat the earlier ones.", done + 1)
+        } else {
+            "Nothing was sent. Get a new revision before trying again.".to_string()
+        }
+    } else if name == "act" && v["frame_unchanged"] == true && v["effect"] != "verified" {
+        "Nothing visible changed. Do not repeat it the same way. Check the target, or use inspect and a field.".to_string()
+    } else {
+        return;
+    };
+    v["next"] = json!(next);
 }
 fn respond(id: V, mut answer: V) {
     let img = answer.as_object_mut().and_then(|o| o.remove("png"));
@@ -318,7 +362,8 @@ pub fn run() {
                 }
                 *active = Some(id.to_string());
             }
-            let answer = result(client.call(text(&params, "name"), params["arguments"].clone()));
+            let mut answer = result(client.call(text(&params, "name"), params["arguments"].clone()));
+            advise(text(&params, "name"), &mut answer);
             *in_flight.lock().unwrap() = None;
             map.lock().unwrap().remove(&id.to_string());
             if cancel.load(Ordering::Acquire) && !monitor {
@@ -417,8 +462,9 @@ pub fn run() {
                     let replies = pending.clone();
                     let params = p.clone();
                     thread::spawn(move || {
-                        let answer =
+                        let mut answer =
                             result(reader.call(text(&params, "name"), params["arguments"].clone()));
+                        advise(text(&params, "name"), &mut answer);
                         replies.lock().unwrap().remove(&id.to_string());
                         if !cancel.load(Ordering::Acquire) {
                             respond(id, answer);

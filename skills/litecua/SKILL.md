@@ -30,6 +30,10 @@ Prefer `act_sequence` (CLI `sequence`) when the next steps are predictable. Use 
 {"window":123,"revision":"FROM_CAPTURE","actions":[{"action":"click","x":86,"y":42},{"action":"drag","path":"M 80 104 L 230 104"}],"after":"auto"}
 ```
 
+When a later step needs a control that is not there yet, name it instead of using coordinates: `{"action":"invoke","label":"Confirm","role":"Button"}`. The step waits (`wait_ms`, default 3000) until exactly one enabled control has that exact name. `{"action":"wait","label":"Loading","gone":true}` waits for a notice to disappear. This works in window sequences, including menus that open on the way. If the name is missing or used twice, nothing is sent for that step. Read `next` in a failed result before sending anything again.
+
+If the `act_script` tool is offered, use it only for loops or conditions, such as ticking all matching rows. Use a sequence for a fixed list of steps.
+
 Use up to 64 steps. Stop at decisions that require new pixels, scrolling to unknown content, or a different window. A sequence checks window identity and geometry but cannot tell if a page changed inside the same control. Review `completed`, `failed_step` (one-based), `failed_step_attempted` and the current result. Never replay the full list after interruption. Keep submission separate from preparing a form.
 
 ## Feedback and forms
@@ -40,6 +44,7 @@ Use up to 64 steps. Stop at decisions that require new pixels, scrolling to unkn
 Use `inspect` with `image: true` (CLI `--output NEW_ABSOLUTE.png`) for pixels and controls sharing one revision. Match labels to bounds when the visible caption differs. For a popup, check `appeared_windows` or `wait.appeared_windows` for its PID, owner and attachment status. Use the returned revision only for the target named in `frame`. An error with `revision_valid: true` sent nothing and keeps the revision usable. Bind the popup separately before inspecting it.
 
 - For a specific condition set `after` to `changed`, `window_appeared`, `window_closed`, `element_appeared`, `element_disappeared` or `element_enabled`. Use an exact accessible `label` for elements. Check `wait.matched` independently of `effect`. If a window closes or is blocked, check `wait.appeared` and the window list. Never replay input on observation failure. On a page that may scroll by itself, add `verify_view: true` to the input.
+- Add `skip_unchanged: true` when you still have the previous image. An identical result then comes without the image, with `image_omitted: true` and a usable revision.
 - Use `crop: true` with `after` only when you already know the surrounding view. Add `image_region.x` and `.y` to coordinates in the returned PNG. Use a full image if orientation is unclear.
 - Use `inspect` and the field's listed actions. `read` takes a field and the inspect revision. Grid row and column start at zero. For `toggle` specify `value: "on"` or `"off"`. Use `choose` for a list item or tab, `expand` or `collapse` for a node, `range` for a numeric value and `scroll_to` for a vertical percentage.
 - To fill a known form, use `act` with `action: "fill"` and `entries: [{"field": 1, "text": "Ada"}, {"field": 2, "text": "Lovelace"}]` using current IDs and intended text. Only use empty fields. Check the final form or inspect partial results on interruption. Keep submission separate.

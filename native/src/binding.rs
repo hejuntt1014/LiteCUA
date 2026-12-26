@@ -200,6 +200,23 @@ pub fn sibling_focus(window: H, f: H) -> bool {
         && enabled(window)
         && unsafe { GetWindow(root(f) as HWND, GW_OWNER) as H } != window
 }
+// A menu or dropdown of this window. Dialogs have a caption and are bound separately.
+pub fn menu(w: H, h: H) -> bool {
+    unsafe {
+        let style = GetWindowLongW(w as HWND, GWL_STYLE) as u32;
+        let owner = GetAncestor(w as HWND, GA_ROOTOWNER) as H;
+        w != h
+            && pid(w) == pid(h)
+            && enabled(w)
+            && style & WS_POPUP != 0
+            && style & WS_CAPTION != WS_CAPTION
+            && !matches!(class(w).as_str(), "tooltips_class32" | "SysShadow" | "#32769")
+            && (owner == h
+                || owner == w
+                    && GetWindowThreadProcessId(w as HWND, null_mut())
+                        == GetWindowThreadProcessId(h as HWND, null_mut()))
+    }
+}
 pub fn transient(h: H, targets: &HashMap<H, Target>, screen: Rect) -> bool {
     unsafe {
         if targets.contains_key(&h)
