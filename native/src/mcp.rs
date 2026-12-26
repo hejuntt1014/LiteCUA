@@ -58,6 +58,8 @@ struct Client {
     active: bool,
     monitor: bool,
     work: bool,
+    // Set when the client cancels the current call.
+    cancel: Arc<AtomicBool>,
 }
 impl Client {
     fn send(&self, op: &str, mut q: V) -> R {
@@ -191,7 +193,7 @@ impl Client {
         if name == "act_script" {
             // The desktop relay gives up on a call after about 12 seconds.
             let relay = cfg!(feature = "hermes") && env::args().any(|a| a == "--relay");
-            return script::run(&q, if relay { 9000 } else { u64::MAX }, &|op, q| self.send(op, q));
+            return script::run(&q, if relay { 9000 } else { u64::MAX }, &self.cancel, &|op, q| self.send(op, q));
         }
         let op = match name {
             "use_window" => {
@@ -344,6 +346,7 @@ pub fn run() {
         active: monitor,
         work: env::var("LITE_CONTROL_MODE").as_deref() != Ok("main"),
         monitor,
+        cancel: Default::default(),
     };
     let state = Arc::new(Mutex::new(client.clone()));
     let shared = state.clone();
@@ -362,6 +365,7 @@ pub fn run() {
                 }
                 *active = Some(id.to_string());
             }
+            client.cancel = cancel.clone();
             let mut answer = result(client.call(text(&params, "name"), params["arguments"].clone()));
             advise(text(&params, "name"), &mut answer);
             *in_flight.lock().unwrap() = None;
