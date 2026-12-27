@@ -41,9 +41,9 @@ Use one active workspace per interactive desktop. `workspace_busy` means another
 | `windows` | Filter by optional `app` (executable name). Check `display`, `enabled` and `owner_window` when matching a dialog. Set `titles: true` only when needed. |
 | `start` | Defaults to `mode: "work"`. Use `mode: "window"` to start in place. Optional `pointer` is `"independent"` (default) or `"shared"` for in-place windows. Repeating start preserves bindings. |
 | `use_window` | `raise: true` with `placement: "here"` restores a minimized window and brings it forward without activating it. Use `pid` and `window` from one row. Mix `placement: "work"` and `placement: "here"` in one session. The former opens the work display as needed and accepts `fit: true`. The latter leaves the window wherever it is. Recapture if `viewport_changing` is true. |
-| `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline PNG. |
+| `capture` | Choose `window` or `display: "virtual"`. The response contains text metadata and an inline image. |
 | `observe` | Fresh geometry and a revision for `window` or `display: "virtual"` without pixels. Use in a verified batch and recapture to check results. |
-| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and a PNG sharing one revision. `tree: true` (CLI `--tree`) adds the control hierarchy including static labels. Check `tree.truncated` at the 512-node or 40-level limit. Use the linked field ID for input. Actionable controls appear in both lists, so request the tree only for static text or hierarchy. Filter long lists and web pages with `role` (comma-separated, such as `Button,Edit,Hyperlink`) or `name_contains` (CLI `--name-contains`). A filter searches up to 6000 controls and 100 levels, and also lists links and menu items that can be invoked. `matched` above the number of fields means that some matches are off screen or cannot be operated. `truncated` means the search stopped early. |
+| `inspect` | `window` and optional `labels: true`. Add `image: true` (CLI `--output ABSOLUTE_NEW.png`) for field IDs, actions, state and an image sharing one revision. `tree: true` (CLI `--tree`) adds the control hierarchy including static labels. Check `tree.truncated` at the 512-node or 40-level limit. Use the linked field ID for input. Actionable controls appear in both lists, so request the tree only for static text or hierarchy. Filter long lists and web pages with `role` (comma-separated, such as `Button,Edit,Hyperlink`) or `name_contains` (CLI `--name-contains`). A filter searches up to 6000 controls and 100 levels, and also lists links and menu items that can be invoked. `matched` above the number of fields means that some matches are off screen or cannot be operated. `truncated` means the search stopped early. |
 | `read` | `window, revision, field` from inspection. For a visible grid cell supply zero-based `row, column`. Some grids, such as Excel, count their headers as row and column 0, so check the returned `cell` name. Returns up to 2048 characters. |
 | `act` | `action`, target, `revision` and action arguments below. |
 | `act_sequence` | One target and `revision`, 1–64 input objects in `actions`, optional final feedback. |
@@ -75,6 +75,8 @@ Use one active workspace per interactive desktop. `workspace_busy` means another
 ### Smaller images and other coordinates
 
 Set `max_side` (CLI `--max-side`, 200–8192) on `capture`, `use_window`, `inspect`, `act`, `act_sequence` or `task` to shrink the returned image. For example, 1280 limits the longer side to 1280 pixels. Each revision remembers its own scale. Send coordinates of the image you received and LiteCUA converts them. `width`, `height`, `image_region`, field and tree bounds, and the `client` rows of a work-screen capture use the same scale. `source_width` and `source_height` give the original size. `target` and `appeared_windows` keep physical pixels. Without `max_side` the image has its original size.
+
+Over MCP, a large image comes as a JPEG with slight loss when that is clearly smaller. Smaller images stay lossless PNG. Size and coordinates are the same either way, so this saves transfer, not image tokens. Set `quality` (30–100, default 90) on the same tools to change it. 100 always returns a lossless PNG, for example when small text is unclear. The command line and the Hermes Lite engine default to 100. With `--output`, the file extension selects the format: `.png` is lossless and `.jpg` uses `--quality` or 90. Raw JSON has the image in `png` or `jpeg`.
 
 Set `units: "normalized"` on `act` or `act_sequence` when a model gives coordinates from 0 to 1000. They always span the whole window or display, even if the image was cropped.
 
@@ -179,7 +181,7 @@ Calls are synchronous and throw an error with `code` when they fail. Every input
 {"action":"click","window":123456,"revision":"FROM_CAPTURE","x":220,"y":86,"after":"auto"}
 ```
 
-Include `after` on input actions or `capture`. With MCP, the result includes one PNG when available. Read the full coordinate space from `frame` and use the new top-level `revision`. Without `after`, action calls return their usual metadata only. For a local script, append `--after auto --output C:\Temp\result.png` with a fresh file name. Omit output on input commands when only the metadata is needed.
+Include `after` on input actions or `capture`. With MCP, the result includes one image when available. Read the full coordinate space from `frame` and use the new top-level `revision`. Without `after`, action calls return their usual metadata only. For a local script, append `--after auto --output C:\Temp\result.png` with a fresh file name. Omit output on input commands when only the metadata is needed.
 
 | Condition | Behavior |
 | --- | --- |
@@ -192,7 +194,7 @@ The wait budget is `timeout_ms` (CLI `--timeout-ms`), 100–5000 ms, default 150
 
 If the accessibility provider stops responding, `wait.error` records the failure and a separate process attempts a pixel capture. A failed input can also return an image. Check the action status even when an image is present.
 
-Use `crop: true` (CLI `--crop`) for a known layout. The returned PNG covers the changed tiles with padding when that region is smaller than half the frame. Otherwise it covers the whole image. Add `image_region.x` and `.y` to local PNG coordinates before acting. Comparison runs only during the request, for targets up to 12 megapixels.
+Use `crop: true` (CLI `--crop`) for a known layout. The returned image covers the changed tiles with padding when that region is smaller than half the frame. Otherwise it covers the whole image. Add `image_region.x` and `.y` to local PNG coordinates before acting. Comparison runs only during the request, for targets up to 12 megapixels.
 
 Form filling checks the whole set before writing, then validates the target and reads back each field. An interruption leaves completed fields in place. Inspect again before continuing. Submit or send in a separate call.
 

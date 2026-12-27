@@ -367,7 +367,8 @@ fn key_surface(h: H) -> H {
         }
         1
     }
-    let mut best = (0, 0);
+    // The callback reads this exact type, so it must not be inferred.
+    let mut best: (H, i64) = (0, 0);
     unsafe { EnumChildWindows(h as HWND, Some(look), &mut best as *mut _ as _) };
     if best.0 != 0 { best.0 } else { content(h) }
 }

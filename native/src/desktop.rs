@@ -884,6 +884,86 @@ impl Image {
             res
         }
     }
+    /// Mostly photos or gradients, judged by how many pixels differ from the one above.
+    pub fn busy(&self, r: Rect) -> bool {
+        if !r.valid() || !r.inside(self.full()) || (r.w as i64) * (r.h as i64) < 100_000 {
+            return false;
+        }
+        let row = |y: i32| {
+            let s = ((y * self.w + r.x) * 4) as usize;
+            self.data[s..s + r.w as usize * 4].chunks_exact(4)
+        };
+        let (mut differ, mut all) = (0, 0);
+        for y in (r.y + 1..r.y + r.h).step_by(8) {
+            differ += row(y).zip(row(y - 1)).filter(|(a, b)| a[..3] != b[..3]).count();
+            all += r.w as usize;
+        }
+        differ * 2 > all
+    }
+    pub fn jpeg(&self, r: Rect, quality: i64) -> R<Vec<u8>> {
+        use windows::{
+            Win32::{
+                Graphics::Imaging::*,
+                System::Com::{StructuredStorage::*, *},
+                System::Variant::VARIANT,
+                UI::Shell::SHCreateMemStream,
+            },
+            core::{Error, HSTRING, PWSTR},
+        };
+        if !r.valid() || !r.inside(self.full()) {
+            return Err(err("invalid_crop"));
+        }
+        // Rows are padded to four bytes.
+        let stride = (r.w as usize * 3).next_multiple_of(4);
+        let mut bgr = Vec::with_capacity(stride * r.h as usize);
+        for y in r.y..r.y + r.h {
+            let s = ((y * self.w + r.x) * 4) as usize;
+            for p in self.data[s..s + r.w as usize * 4].chunks_exact(4) {
+                bgr.extend_from_slice(&p[..3])
+            }
+            bgr.resize(bgr.len().next_multiple_of(stride), 0);
+        }
+        unsafe {
+            let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let made = (|| -> windows::core::Result<Vec<u8>> {
+                let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+                let stream = SHCreateMemStream(None).ok_or_else(Error::from_win32)?;
+                let enc = f.CreateEncoder(&GUID_ContainerFormatJpeg, null())?;
+                enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+                let (mut frame, mut options) = (None, None);
+                enc.CreateNewFrame(&mut frame, &mut options)?;
+                let (frame, options) = (frame.ok_or_else(Error::empty)?, options.ok_or_else(Error::empty)?);
+                // Full color resolution keeps colored text sharp.
+                for (name, value) in [
+                    ("ImageQuality", VARIANT::from(quality as f32 / 100.)),
+                    ("JpegYCrCbSubsampling", VARIANT::from(WICJpegYCrCbSubsampling444.0 as u8)),
+                ] {
+                    let name = HSTRING::from(name);
+                    let key = PROPBAG2 { pstrName: PWSTR(name.as_ptr() as _), ..Default::default() };
+                    options.Write(1, &key, &value)?;
+                }
+                frame.Initialize(&options)?;
+                frame.SetSize(r.w as _, r.h as _)?;
+                let mut format = GUID_WICPixelFormat24bppBGR;
+                frame.SetPixelFormat(&mut format)?;
+                frame.WritePixels(r.h as _, stride as _, &bgr)?;
+                frame.Commit()?;
+                enc.Commit()?;
+                let mut size = 0;
+                stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+                stream.Seek(0, STREAM_SEEK_SET, None)?;
+                let mut out = vec![0u8; size as usize];
+                let mut read = 0;
+                stream.Read(out.as_mut_ptr() as _, size as _, Some(&mut read)).ok()?;
+                out.truncate(read as usize);
+                Ok(out)
+            })();
+            if init {
+                CoUninitialize();
+            }
+            made.map_err(sys)
+        }
+    }
     pub fn png(&self, r: Rect) -> R<Vec<u8>> {
         if !r.valid() || !r.inside(self.full()) {
             return Err(err("invalid_crop"));

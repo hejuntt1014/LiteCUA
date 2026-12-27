@@ -46,8 +46,42 @@ impl Seen {
         if self.fields[0].get("_filter").is_some() { &V::Null } else { &self.fields }
     }
 }
+/// Image quality for a request. 100 is lossless, which stays the default outside MCP.
+pub fn quality(q: &V) -> i64 {
+    if q.get("quality").is_some() { num(q, "quality") } else { 100 }
+}
+/// Encode an image for a request. The extension of an output file selects its format.
+/// Otherwise a JPEG is used only where it is clearly smaller. Returns the key in the result.
+pub fn encode(image: &Image, r: Rect, q: &V) -> R<(&'static str, Vec<u8>)> {
+    if let Some(path) = q["output"].as_str() {
+        let f = std::path::Path::new(path);
+        let ext = f.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
+        return match ext.as_str() {
+            "png" if f.is_absolute() && quality(q) == 100 => Ok(("png", image.png(r)?)),
+            "jpg" | "jpeg" if f.is_absolute() => {
+                Ok(("jpeg", image.jpeg(r, if q.get("quality").is_some() { quality(q) } else { 90 })?))
+            }
+            _ => Err(err("invalid_output")),
+        };
+    }
+    if quality(q) < 100 && image.busy(r) {
+        return Ok(("jpeg", image.jpeg(r, quality(q))?));
+    }
+    let png = image.png(r)?;
+    // Flat interfaces are small without any loss.
+    if quality(q) < 100 && png.len() > 100_000 {
+        let jpeg = image.jpeg(r, quality(q))?;
+        if jpeg.len() < png.len() / 4 * 3 {
+            return Ok(("jpeg", jpeg));
+        }
+    }
+    Ok(("png", png))
+}
 /// The image size for a request, keeping proportions. Never larger than the target.
 pub fn view_size(q: &V, b: Rect) -> R<(i32, i32)> {
+    if !(30..=100).contains(&quality(q)) {
+        return fail("invalid_argument", "quality must be from 30 to 100.");
+    }
     if q.get("max_side").is_none() {
         return Ok((b.w, b.h));
     }
@@ -645,31 +679,26 @@ impl Session {
                 v["frame_unchanged"] = json!(true);
                 v["image_omitted"] = json!(true);
             } else {
-            let (region, bytes) = if view == (b.w, b.h) {
-                (region, pixels.png(region)?)
+            let (region, (kind, bytes)) = if view == (b.w, b.h) {
+                (region, encode(&pixels, region, q)?)
             } else {
                 let small = pixels.shrink(view.0, view.1);
                 let mut part = region.json();
                 to_view(&mut part, b, view);
                 let part = routing::bounds(&json!({"bounds":part}), Rect::default());
-                (part, small.png(part)?)
+                (part, encode(&small, part, q)?)
             };
             v["image_region"] = region.json();
             if let Some(path) = q["output"].as_str() {
-                let f = std::path::Path::new(path);
-                if !f.is_absolute() || !f.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))
-                {
-                    return Err(err("invalid_output"));
-                }
                 let mut file = fs::OpenOptions::new()
                     .create_new(true)
                     .write(true)
-                    .open(f)
+                    .open(path)
                     .map_err(|_| err("invalid_output"))?;
                 file.write_all(&bytes).map_err(sys)?;
                 v["path"] = json!(path)
             } else {
-                v["png"] = json!(B64.encode(bytes))
+                v[kind] = json!(B64.encode(bytes))
             }
             }
             let pixels = Arc::new(pixels);
@@ -800,6 +829,7 @@ impl Session {
                     "image_omitted",
                     "frame_unchanged",
                     "png",
+                    "jpeg",
                     "path",
                 ] {
                     if let Some(val) = frame.get_mut(name) {
@@ -1566,7 +1596,7 @@ impl Session {
             if many
                 && [
                     "window", "session", "display", "revision", "command", "after", "output",
-                    "units", "verify_view", "max_side", "skip_unchanged",
+                    "units", "verify_view", "max_side", "skip_unchanged", "quality",
                 ]
                 .iter()
                 .any(|k| s.get(*k).is_some())

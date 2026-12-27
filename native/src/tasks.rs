@@ -86,7 +86,8 @@ impl Snapshot {
         reply["scope"] = json!(if h == 0 { "virtual" } else { "window" });
         reply["width"] = json!(pixels.w);
         reply["height"] = json!(pixels.h);
-        reply["png"] = json!(B64.encode(pixels.png(pixels.full())?));
+        let (kind, bytes) = engine::encode(&pixels, pixels.full(), q)?;
+        reply[kind] = json!(B64.encode(bytes));
         Ok(reply)
     }
 }
@@ -128,7 +129,7 @@ pub fn begin(s: &Session, h: H, total: usize, background: bool) -> V {
         let mut entry = old.summary();
         if let Some(mut result) = old.result {
             if let Some(obj) = result.as_object_mut() {
-                if obj.remove("png").is_some() {
+                if take_image(obj).is_some() {
                     obj.insert("frame_unavailable".into(), json!(true));
                 }
                 obj.remove("revision");
@@ -264,8 +265,8 @@ pub fn side(q: &V, images: bool) -> R {
             let mut v = run.summary();
             if let Some(result) = &run.result {
                 v["result"] = result.clone();
-                if let Some(png) = v["result"].as_object_mut().and_then(|o| o.remove("png")) {
-                    v["png"] = png;
+                if let Some((kind, image)) = v["result"].as_object_mut().and_then(take_image) {
+                    v[kind] = image;
                 }
             }
             v
@@ -322,7 +323,7 @@ pub fn side(q: &V, images: bool) -> R {
         }
         _ => {}
     }
-    if wants_image && answer.get("png").is_none() {
+    if wants_image && answer.get("png").or(answer.get("jpeg")).is_none() {
         return match view.image(h, q, answer.clone()) {
             Ok(v) => Ok(v),
             Err(e) if cmd == "task" => {

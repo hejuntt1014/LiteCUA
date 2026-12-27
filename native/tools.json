@@ -83,6 +83,13 @@
             "type": "boolean",
             "description": "With placement=here, restore a minimized window and bring it above others without activating it. It covers the user's windows, so use it only when they agree."
           },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
+          },
           "max_side": {
             "type": "integer",
             "minimum": 200,
@@ -145,6 +152,13 @@
             "type": "string",
             "description": "Exact accessible name for element conditions."
           },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
+          },
           "max_side": {
             "type": "integer",
             "minimum": 200,
@@ -199,6 +213,13 @@
           },
           "tree": {
             "type": "boolean"
+          },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
           },
           "max_side": {
             "type": "integer",
@@ -413,6 +434,13 @@
                 "text"
               ]
             }
+          },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
           },
           "max_side": {
             "type": "integer",
@@ -648,6 +676,13 @@
             "type": "boolean",
             "description": "Request a completion notice for a background task. Delivery depends on the client. Check task to retrieve the result."
           },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
+          },
           "max_side": {
             "type": "integer",
             "minimum": 200,
@@ -725,6 +760,13 @@
             "type": "string",
             "description": "Exact accessible name for element conditions."
           },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
+          },
           "max_side": {
             "type": "integer",
             "minimum": 200,
@@ -777,6 +819,13 @@
           },
           "image": {
             "type": "boolean"
+          },
+          "quality": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 100,
+            "default": 90,
+            "description": "Below 100, a large image comes as a JPEG with slight loss. Size, coordinates and tokens stay the same. 100 is lossless PNG, for unclear small text."
           },
           "max_side": {
             "type": "integer",

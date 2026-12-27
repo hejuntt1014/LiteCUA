@@ -9,6 +9,13 @@ fn tools() -> V {
     if !script::enabled() {
         v["tools"].as_array_mut().unwrap().retain(|t| t["name"] != "act_script");
     }
+    if cfg!(feature = "hermes") {
+        for t in v["tools"].as_array_mut().unwrap() {
+            if let Some(p) = t.pointer_mut("/inputSchema/properties/quality/default") {
+                *p = json!(100)
+            }
+        }
+    }
     v
 }
 pub fn help() -> V {
@@ -135,6 +142,11 @@ impl Client {
                 return Err(argument(format!("{name} needs {key}.")));
             }
         }
+        // A slight loss that does not affect reading or coordinates. The gateway build
+        // serves programs that expect lossless images.
+        if !cfg!(feature = "hermes") && !props["quality"].is_null() && q.get("quality").is_none() {
+            q["quality"] = json!(90);
+        }
         let policy = if cfg!(feature = "hermes") {
             env::var("LITE_CONTROL_MODE").unwrap_or_default()
         } else {
@@ -209,7 +221,7 @@ impl Client {
                 }
                 self.send(if work { "move" } else { "attach" }, q.clone())?;
                 let mut shot = json!({"window":q["window"]});
-                for key in ["max_side", "skip_unchanged"] {
+                for key in ["max_side", "skip_unchanged", "quality"] {
                     if let Some(value) = q.get(key) {
                         shot[key] = value.clone();
                     }
@@ -242,8 +254,8 @@ impl Client {
                     )?;
                     if let Some(mut result) = state.as_object_mut().and_then(|v| v.remove("result"))
                     {
-                        if let Some(image) = state.get_mut("png") {
-                            result["png"] = image.take();
+                        if let Some((kind, image)) = state.as_object_mut().and_then(take_image) {
+                            result[kind] = image;
                         }
                         return Ok(result);
                     }
@@ -299,10 +311,10 @@ fn advise(name: &str, answer: &mut V) {
     v["next"] = json!(next);
 }
 fn respond(id: V, mut answer: V) {
-    let img = answer.as_object_mut().and_then(|o| o.remove("png"));
+    let img = answer.as_object_mut().and_then(take_image);
     let mut content = vec![json!({"type":"text","text":answer.to_string()})];
-    if let Some(png) = img {
-        content.push(json!({"type":"image","mimeType":"image/png","data":png}));
+    if let Some((kind, image)) = img {
+        content.push(json!({"type":"image","mimeType":format!("image/{kind}"),"data":image}));
     }
     reply(id, json!({"isError":answer["ok"]!=true,"content":content}));
 }

@@ -122,7 +122,7 @@ fn err(code: &str) -> V {
         "label_required" => "Element conditions need label, the exact accessible name to wait for.",
         "invalid_steps" => "steps must be a whole number from -50 to 50 and not zero.",
         "invalid_delay" => "delay_ms must be between 0 and 5000.",
-        "invalid_output" => "output must be a new absolute path that ends in .png.",
+        "invalid_output" => "output must be a new absolute path that ends in .png, or in .jpg for a smaller image with some loss. quality below 100 needs .jpg.",
         "invalid_json" => "The request is not valid JSON in UTF-8.",
         "unknown_command" => "This command does not exist. Run LiteCUA help.",
         "unknown_tool" => "This tool does not exist.",
@@ -220,6 +220,10 @@ fn num(q: &V, k: &str) -> i64 {
     q[k].as_i64()
         .or_else(|| text(q, k).parse().ok())
         .unwrap_or(0)
+}
+/// Remove the image from a result, with the key that names its format.
+fn take_image(o: &mut serde_json::Map<String, V>) -> Option<(&'static str, V)> {
+    ["png", "jpeg"].into_iter().find_map(|k| Some((k, o.remove(k)?)))
 }
 fn flag(q: &V, k: &str) -> bool {
     q[k] == true || q[k] == "true"

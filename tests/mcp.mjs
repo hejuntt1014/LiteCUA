@@ -84,11 +84,19 @@ async function connect() {
     if(!error && (['capture','use_window'].includes(name) || args.after || args.image) && !data.frame_unavailable){
       const img=r.content[1]
       assert.equal(img.type,'image')
-      assert.equal(img.mimeType,'image/png')
       const bytes=Buffer.from(img.data,'base64')
-      assert.equal(bytes.readUInt32BE(0),0x89504e47)
-      assert.equal(bytes.readUInt32BE(16),data.image_region?.width ?? data.width)
-      assert.equal(bytes.readUInt32BE(20),data.image_region?.height ?? data.height)
+      const size=[data.image_region?.width ?? data.width,data.image_region?.height ?? data.height]
+      if(img.mimeType==='image/jpeg'){
+        // The frame header holds the size. Walk the segments up to it.
+        assert.equal(bytes.readUInt16BE(0),0xffd8)
+        let at=2
+        while(![0xc0,0xc1,0xc2].includes(bytes[at+1])) at+=2+bytes.readUInt16BE(at+2)
+        assert.deepEqual([bytes.readUInt16BE(at+7),bytes.readUInt16BE(at+5)],size)
+      } else {
+        assert.equal(img.mimeType,'image/png')
+        assert.equal(bytes.readUInt32BE(0),0x89504e47)
+        assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],size)
+      }
       assert.ok(data.revision)
     }
     return data

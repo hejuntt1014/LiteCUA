@@ -122,6 +122,8 @@ try {
     $message="note 123"
     $payload=@{command='type';window=$h;session=$session;revision=$o.revision;via='message';text=$message}|ConvertTo-Json -Compress
     $out=$payload | & $tool request | ConvertFrom-Json
+    # The fixture writes its state on a timer.
+    for($i=0;$i -lt 20 -and (Read-Fixture).posted -ne $message;$i++){ Start-Sleep -Milliseconds 50 }
     Assert-Condition ($out.effect -eq 'unverified' -and (Read-Fixture).posted -eq $message) 'window message input and JSON stdin'
     $o=Run-Tool inspect --window $h --labels
     $field=$o.fields|Where-Object role -eq edit|Select-Object -First 1

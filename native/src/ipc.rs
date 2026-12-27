@@ -302,23 +302,16 @@ fn send_once(q: &V) -> R {
                 if snap["code"] != "no_active_task" {
                     let mut snap = snap;
                     if let Some(name) = q["output"].as_str()
-                        && let Some(png) = snap["png"].as_str()
+                        && let Some((_, image)) = snap.as_object_mut().and_then(take_image)
                     {
-                        let f = std::path::Path::new(name);
-                        if !f.is_absolute()
-                            || !f.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))
-                        {
-                            return Err(err("invalid_output"));
-                        }
-                        let bytes = B64.decode(png).map_err(sys)?;
+                        let bytes = B64.decode(image.as_str().unwrap_or_default()).map_err(sys)?;
                         fs::OpenOptions::new()
                             .create_new(true)
                             .write(true)
-                            .open(f)
+                            .open(name)
                             .map_err(|_| err("invalid_output"))?
                             .write_all(&bytes)
                             .map_err(sys)?;
-                        snap.as_object_mut().unwrap().remove("png");
                         snap["path"] = json!(name);
                     }
                     return Ok(snap);

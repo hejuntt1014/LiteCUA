@@ -373,7 +373,7 @@ pub fn run(q: &V, limit: u64, cancel: &AtomicBool, send: &dyn Fn(&str, V) -> R) 
     if q.get("after").is_some()
         && !host.over.as_ref().is_some_and(|e| matches!(text(e, "code"), "stopped_by_user" | "session_ended" | "paused" | "transport_lost"))
     {
-        let mut shot = pick(&["window", "display", "after", "label", "max_side", "skip_unchanged"]);
+        let mut shot = pick(&["window", "display", "after", "label", "max_side", "skip_unchanged", "quality"]);
         shot["timeout_ms"] = json!(1500);
         match send("capture", shot) {
             Ok(frame) => {
